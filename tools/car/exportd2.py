@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""exportd2.py - export Driver 2 cars and everything needed to rebuild them.
+"""exportd2.py - export Driver 2 (and Driver 1) cars and everything needed to
+rebuild them.
 
-This is the Driver 2 car suite.  It reads one D2 ``LEVELS/*.LEV`` (or a directory
-of them), writes editable assets and a self-contained source package, and builds
-a carhacks-loadable car-data bank (``<CITY>.LEV`` + ``<CITY>.LCF``).
+This is the car suite.  It reads one ``LEVELS/*.LEV`` (or a directory of them),
+writes editable assets and a self-contained source package, and builds a
+carhacks-loadable car-data bank (``<CITY>.LEV`` + ``<CITY>.LCF``).
 
-Driver 1 is deliberately handled elsewhere: use ``bake.py`` / ``d1pool.py`` for
-the D1 traffic-car transplant.
+A Driver 1 level goes down the same path and lands in the same bank folder
+shape (see "Driver 1 levels" below).  ``bake.py`` / ``d1pool.py`` remain the
+pooled multi-city D1 transplant; this is the per-level export.
 
 What a D2 car needs, and what this tool exports:
 
@@ -24,8 +26,27 @@ The master list (``index.json`` and each city's ``<CITY>.export.json``) carries
 an editable ``bank_order``.  Change it, then run ``--rebuild-bank`` to put the
 cars into a different order in the generated bank.
 
+Driver 1 levels (DRIVER/LEVELS/*.LEV, the PC LUMPDESC container):
+
+  * the cars come from the same LUMP_CAR_MODELS shape; only the container walk
+    differs (D1's DATA1 has a lump count, D2's does not).
+  * LUMP_PALLET is D1's 44-byte record (three ints + an inline CLUT); it is
+    translated to the D2 record shape, every row inline.
+  * pages are the permanent list, then the special list, sector-aligned from
+    the header's tpage offset - the car pages are mostly the special ones.
+  * OBJs are written at 2048/3000 (the D1 -> D2 cell ratio) so the bank bakes
+    at declare.scale 1 like every other exportd2 bank.  --obj-scale 1 keeps
+    raw D1 units.
+  * D1 has no .LCF.  When a Driver 2 LEVELS folder is found (beside DRIVER/,
+    or --donor-levels) each car's handling.json is derived from the
+    nearest-size Driver 2 car by cosmetics1, the record the D1 bake uses.
+  * D1 models 5/6/7 have no Driver 2 slot, so the cars are renumbered onto the
+    D2-usable slots (bake.destination_slots); a car's id keeps its D1 model.
+  * there is no VOICES2.BLK for D1: no sounds are exported, the host's play.
+
 Usage:
     python exportd2.py LEVELS/CHICAGO.LEV -o out/exportd2
+    python exportd2.py DRIVER/LEVELS/FRISCO.LEV -o out/exportd2
     python exportd2.py LEVELS/ --all -o out/exportd2
     python exportd2.py --rebuild-bank out/exportd2/index.json --city CHICAGO
     python exportd2.py --rebuild-bank out/exportd2/CHICAGO/CHICAGO.export.json \
@@ -535,6 +556,247 @@ def d2_palette(blob):
             "records": records, "end": q}
 
 
+# ---------------------------------------------------------------------------
+# Driver 1 level structure
+#
+# The same LUMPDESC container and the same MODEL/poly encoding as Driver 2
+# (lev1.py), so the D1 reads below hand back exactly the shapes the D2 ones do
+# and export_one does not branch past choosing which set to call.
+# ---------------------------------------------------------------------------
+D1_SCALE = float(scalemodels.D2_CELL_SIZE) / scalemodels.D1_CELL_SIZE
+# the models the engine draws a D1 car's wheels with (main.c FindModelPtrWithName)
+D1_WHEEL_MODELS = {"clean": "CLEANWHEEL", "damaged": "DAMWHEEL",
+                   "fast": "FASTWHEEL"}
+
+
+def d1_model_table(blob):
+    """d2_model_table's shape for a Driver 1 LUMP_CAR_MODELS.
+
+    Same body: int32 count, 13 x {clean, damaged, low}, then the data area at
+    body + 164 (lev1: r_ofs = body + 160, and each block's int32 size sits in
+    front of its MODEL, so the MODEL itself is at body + 164 + offset)."""
+    got = lev1.car_models_lump(blob)
+    if not got:
+        raise ValueError("no LUMP_CAR_MODELS (28) in DATA1")
+    body, size = got
+    if body + MODEL_DATA_AREA > len(blob):
+        raise ValueError("LUMP_CAR_MODELS is shorter than its offset table")
+    offsets = [struct.unpack_from("<3i", blob, body + 4 + m * 12)
+               for m in range(MAX_CAR_MODELS)]
+    return {"body": body, "size": size,
+            "area": body + MODEL_DATA_AREA, "offsets": offsets}
+
+
+def d1_texture_info(blob):
+    got = pages1.texture_info_lump(blob)
+    if not got:
+        raise ValueError("no LUMP_TEXTUREINFO (34) in DATA1/DATA2")
+    body, size = got
+    body_bytes = blob[body:body + size]
+    ti = pages1.parse_texture_info(body_bytes)
+    return body, size, body_bytes, ti
+
+
+def d1_page_entries(blob, ti):
+    """{set: (offset, size, kind)}: permanent pages from the header's tpage
+    offset, then the special pages straight after, each sector-aligned (the
+    order LoadPermanentTPages reads them; bake.build_page_plan agrees)."""
+    base = lev1.read_header(blob)["tpage_offset"]
+    entries = entries_from_lists(base, ti["permlist"], ti["speclist"])
+    for s, (off, size, _kind) in entries.items():
+        if off + size > len(blob):
+            raise ValueError("page set %d runs past the end of the level" % s)
+    return base, entries
+
+
+def d1_palette(blob):
+    """d2_palette's shape for Driver 1's LUMP_PALLET.
+
+    D1's record is three ints and the CLUT row inline (pages1.parse_pallet),
+    with an exact count and no terminator. Every row becomes an inline D2
+    record (clut_number -1)."""
+    got = pages1.pallet_lump(blob)
+    if not got:
+        return {"body": 0, "size": 0, "total_cluts": 0,
+                "records": [], "end": 0}
+    body_bytes, size = got
+    total, recs = pages1.parse_pallet(body_bytes, size)
+    body = blob.find(body_bytes) if body_bytes else 0
+    records = [{"palette": r["palette"], "texnum": r["texnum"],
+                "tpageindex": r["tpageindex"], "clut_number": -1,
+                "clut": r["row"],
+                "raw": struct.pack("<4i", r["palette"], r["texnum"],
+                                   r["tpageindex"], -1) + r["row"]}
+               for r in recs]
+    return {"body": body, "size": size, "total_cluts": total,
+            "records": records, "end": body + size}
+
+
+def d1_model_names(blob):
+    got = lev1.model_names_lump(blob)
+    if not got:
+        return b""
+    off, size = got
+    return blob[off:off + size]
+
+
+def d1_car_slots(city, table, blob, warnings):
+    """[(source model, destination slot)] for the cars a D1 level ships.
+
+    Mirrors cosmetics1.records_for_city: drop the non-car models (shorter than
+    d1pool.MIN_LENGTH_RAW), then put the rest on the D2-usable slots in order
+    (bake.destination_slots), because D1's 5/6/7 are slots no D2 city fills."""
+    import bake as _bake
+    import d1pool
+    cars = []
+    for m in populated_slots(table["offsets"]):
+        model = lev1.decode_model(blob, table["area"] + table["offsets"][m][0])
+        bb = model.bbox() if model.vertices else None
+        if bb is None or (bb[5] - bb[2]) < d1pool.MIN_LENGTH_RAW:
+            warnings.append("model %d is not a car (shorter than %d); skipped"
+                            % (m, d1pool.MIN_LENGTH_RAW))
+            continue
+        cars.append(m)
+    room = len(_bake.D2_COMPLIANT_MODELS)
+    if len(cars) > room:
+        warnings.append("%d cars but only %d Driver 2 slots; models %s dropped"
+                        % (len(cars), room, cars[room:]))
+        cars = cars[:room]
+    return list(zip(cars, _bake.destination_slots(city, cars)))
+
+
+def d1_donor_levels(lev_path, donor_levels=None):
+    """A Driver 2 LEVELS folder holding .LCFs, for the D1 cosmetics donor."""
+    here = os.path.dirname(os.path.abspath(lev_path))
+    cands = [donor_levels] if donor_levels else [
+        os.path.join(here, "..", "..", "DRIVER2", "LEVELS"),
+        os.path.join(here, "..", "DRIVER2", "LEVELS"),
+        os.path.join(HERE, "..", "..", "..", "..", "..", "src_rebuild", "bin",
+                     "Release_dev", "DRIVER2", "LEVELS")]
+    for c in cands:
+        if c and os.path.isdir(c) and glob.glob(os.path.join(c, "*.LCF")):
+            return os.path.normpath(c)
+    return None
+
+
+def d1_cosmetics(lev_path, blob, city, slots, warnings, donor_levels=None,
+                 donor_city="CHICAGO"):
+    """{source model: 236-byte record} derived by cosmetics1 (D1 has no LCF).
+
+    The same derivation the D1 bake writes its .LCFs with: the nearest-size
+    Driver 2 car's record, re-proportioned to this car's bbox, with colBox,
+    wheelDisp and wheelSize measured."""
+    import cosmetics1
+    import wheelgeom
+    d2 = d1_donor_levels(lev_path, donor_levels)
+    if not d2:
+        warnings.append("no Driver 2 LEVELS (*.LCF) found for the cosmetics "
+                        "donor; pass --donor-levels. handling.json not written")
+        return {}
+    donors = cosmetics1.load_donors(d2)
+    if donor_city not in donors:
+        warnings.append("donor city %s not in %s" % (donor_city, d2))
+        return {}
+    donor_recs = donors[donor_city]
+    donor_bb = cosmetics1.donor_bodies(os.path.join(d2, donor_city + ".LEV"))
+    levels_dir = os.path.dirname(os.path.abspath(lev_path))
+    _lvl, wheel = wheelgeom.canonical_wheel(levels_dir)
+    if wheel is None:
+        wheel = lev1.level_model(blob, "CLEANWHEEL")
+    if wheel is None:
+        warnings.append("no CLEANWHEEL model for the wheel radius; "
+                        "handling.json not written")
+        return {}
+    import bake as _bake
+    donors_sorted = sorted(donor_bb)
+    halves = [cosmetics1.halves_from_bbox(donor_bb[m]) for m in donors_sorted]
+    cop_dest = set(_bake.COP_DEST_MODELS.get(city, ()))
+    out = {}
+    for src, dst in slots:
+        variants = dict(lev1.car_models(blob)).get(src) or {}
+        model = variants.get("clean")
+        if model is None or not model.vertices:
+            continue
+        bmin, bmax = wheelgeom.body_bbox(model.vertices)
+        half = [(bmax[i] - bmin[i]) / 2.0 * cosmetics1.SCALE for i in range(3)]
+        di = donors_sorted[cosmetics1.donor_index(half, halves)]
+        drec = donor_recs[di]
+        dcentres = cosmetics1.engine_wheel_positions(drec["wheelDisp"],
+                                                     drec["sA"][5])
+        centres = wheelgeom.placement_from_donor(model.vertices, donor_bb[di],
+                                                 dcentres, cosmetics1.SCALE)
+        out[src] = cosmetics1.build_record(
+            model.vertices, cosmetics1.SCALE, centres,
+            cosmetics1._wheel_radius(wheel, cosmetics1.SCALE), drec,
+            donor_bb[di], model_id=src, is_cop=dst in cop_dest)
+    return out
+
+
+def d1_variant_pages(city_dir, png_rel, setid, rows, idx, page_dets, records,
+                     wheel_names):
+    """One PNG per Driver 1 colour variant of a page, and the paints block
+    that declares them.
+
+    A D1 civ page carries its default colours in its own CLUT rows (one row
+    per texture id, column 0 in the engine) and its colour variants in
+    LUMP_PALLET: palette p, texnum t, the whole 16-entry row for that texture.
+    Those rows ARE the variants, so each variant page is the base page drawn
+    with row t replaced by the palette-p record wherever one exists. Declared
+    as image paints, the bake rebuilds each variant row from the real colours
+    instead of hue-shifting a guessed body colour (which is what turned the
+    exported D1 paints muddy).
+    """
+    by_palette = {}
+    for r in records:
+        if r["tpageindex"] == setid and r.get("clut"):
+            by_palette.setdefault(r["palette"], {})[r["texnum"]] = r["clut"]
+    if not by_palette:
+        return None
+    stem = png_rel[:-4] if png_rel.lower().endswith(".png") else png_rel
+    paints = {}
+    for pnum in sorted(by_palette)[:5]:            # civ_clut columns 1..5
+        vrows = list(rows)
+        for tex, row in by_palette[pnum].items():
+            if 0 <= tex < len(vrows):
+                vrows[tex] = row
+        rel = "%s_palette%d.png" % (stem, pnum)
+        page_png(os.path.join(city_dir, rel), vrows, idx,
+                 regions=[(d["x"], d["y"], d["width"], d["height"], i)
+                          for i, d in enumerate(page_dets)],
+                 see_through=[(d["x"], d["y"], d["width"], d["height"], i)
+                              for i, d in enumerate(page_dets)
+                              if d.get("name") in wheel_names])
+        paints["palette%d" % pnum] = {"image": rel}
+    return {"paints": paints, "protect": []}
+
+
+def d1_wheel_sources(blob, details):
+    """{variant: (detail name,)} for the wheel sprites a D1 level draws with.
+
+    D1 names its wheel textures WHEEL1/WHEEL2/NEWWHEEL..., not D2's
+    WHLCLEAN/WHLBOTH, so read them off the CLEANWHEEL / DAMWHEEL / FASTWHEEL
+    models' own polys instead of guessing by name."""
+    by_page = {}
+    for pi, d in details:
+        by_page.setdefault(pi, []).append(d)
+    out = {}
+    for variant, mname in D1_WHEEL_MODELS.items():
+        model = lev1.level_model(blob, mname)
+        if model is None:
+            continue
+        for p in model.polys:
+            if p.kind not in TEXTURED_KINDS:
+                continue
+            dets = by_page.get(p.texture_set, [])
+            if 0 <= p.texture_id < len(dets) and dets[p.texture_id].get("name"):
+                out[variant] = (dets[p.texture_id]["name"],)
+                break
+    if "clean" in out:
+        out.setdefault("damaged", out["clean"])
+        out.setdefault("fast", out["clean"])
+    return out
+
+
 def build_palette_body(records, total_cluts=None):
     """A LUMP_PALLET body from records, every row INLINE, then the -1 terminator.
 
@@ -957,7 +1219,8 @@ def write_bank_json(city_dir, city, cars, included_sets, bank_order, lev_name,
                 paint = extras["paints"].get(s) if extras else None
                 if paint and paint["paints"]:
                     tex[str(s)]["paints"] = paint["paints"]
-                    tex[str(s)]["protect"] = paint["protect"]
+                    if paint.get("protect"):
+                        tex[str(s)]["protect"] = paint["protect"]
         if extras and extras["wheels"] and not decl_cars:
             entry["wheels"] = extras["wheels"]   # the donor's one set: first car declares it
             # A wheel's page is a page the bank carries, so it must be a
@@ -995,6 +1258,9 @@ def write_bank_json(city_dir, city, cars, included_sets, bank_order, lev_name,
                 entry[v] = rel(entry[v])
         for t in entry.get("textures", {}).values():
             t["png"] = rel(t["png"])
+            for pspec in (t.get("paints") or {}).values():
+                if isinstance(pspec, dict) and pspec.get("image"):
+                    pspec["image"] = rel(pspec["image"])
         for w in entry.get("wheels", {}).values():
             if isinstance(w, dict) and w.get("png"):
                 w["png"] = rel(w["png"])
@@ -1053,17 +1319,18 @@ def write_bank_json(city_dir, city, cars, included_sets, bank_order, lev_name,
 
 def export_one(lev_path, out_root, models_filter, variants, make_bank,
                dir_name=None, bank_name=None, slot_override=None,
-               obj_scale=None):
+               obj_scale=None, donor_levels=None):
     with open(lev_path, "rb") as f:
         blob = f.read()
     kind = level_game(blob)
-    if kind == "d1":
-        raise SystemExit("%s is a Driver 1 level.  exportd2 handles Driver 2 "
-                         "cars; use tools/car/bake.py (bake) / d1pool.py for "
-                         "Driver 1." % lev_path)
-    if kind != "d2":
-        raise SystemExit("%s does not look like a Driver 2 level with "
-                         "LUMP_CAR_MODELS" % lev_path)
+    if kind is None and lev1.is_raw(blob):
+        raise SystemExit("%s is a headerless Driver 1 beta stream; exportd2 "
+                         "reads the LUMPDESC container only (use bake.py for "
+                         "the EURO-43 beta)" % lev_path)
+    if kind not in ("d1", "d2"):
+        raise SystemExit("%s does not look like a Driver 1 or Driver 2 level "
+                         "with LUMP_CAR_MODELS" % lev_path)
+    is_d1 = kind == "d1"
 
     # A one-car wrapper (make_new_bank) may put the donor car in a DIFFERENT
     # resident slot than the donor model. The donor model still decides the
@@ -1079,9 +1346,11 @@ def export_one(lev_path, out_root, models_filter, variants, make_bank,
 
     # Demo and retail D2 cars are already engine-sized (D2_OBJ_SCALE). A caller
     # can pass another factor; it is applied once, here, so the bake stays at 1.
-    kind_name = source_kind(blob)
+    # Driver 1 cars are in D1 units (cell 3000): scaled to D2's at export so
+    # the bank, like every exportd2 bank, bakes at declare.scale 1.
+    kind_name = "driver1" if is_d1 else source_kind(blob)
     if obj_scale is None:
-        obj_scale = D2_OBJ_SCALE
+        obj_scale = D1_SCALE if is_d1 else D2_OBJ_SCALE
 
     city = os.path.splitext(os.path.basename(lev_path))[0].upper()
     # ONE name for the bank: its folder, build/<NAME>.LEV/.LCF, the manifest,
@@ -1111,18 +1380,49 @@ def export_one(lev_path, out_root, models_filter, variants, make_bank,
         os.makedirs(d, exist_ok=True)
 
     warnings = []
-    if obj_scale != 1 and obj_scale != 1.0:
+    if obj_scale != 1 and obj_scale != 1.0 and not is_d1:
         warnings.append("obj scale %s applied at export; handling.json is still "
                         "the source LCF (engine units). Bake at declare.scale 1"
                         % obj_scale)
     source = {"path": os.path.abspath(lev_path),
               "size": len(blob), "sha256": _sha256(blob)}
-    table = d2_model_table(blob)
-    ti_body_off, ti_size, ti_bytes, ti = d2_texture_info(blob)
-    names = texture_names(blob)
+    if is_d1:
+        table = d1_model_table(blob)
+        ti_body_off, ti_size, ti_bytes, ti = d1_texture_info(blob)
+        names = pages1.texture_names(blob)
+        page_base, page_entries = d1_page_entries(blob, ti)
+        pal = d1_palette(blob)
+    else:
+        table = d2_model_table(blob)
+        ti_body_off, ti_size, ti_bytes, ti = d2_texture_info(blob)
+        names = texture_names(blob)
+        page_base, page_entries = d2_page_entries(blob, ti)
+        pal = d2_palette(blob)
     details = texinfo_details(ti, names)
-    page_base, page_entries = d2_page_entries(blob, ti)
-    pal = d2_palette(blob)
+    # read the wheel sprites off the wheel models while the set ids are the
+    # level's own (set 0 is renumbered just below)
+    wheel_sources = d1_wheel_sources(blob, details) if is_d1 else None
+    if is_d1 and 0 in page_entries:
+        # D1 keeps its wheel sprites (WHEEL1/WHEEL2) on page set 0, which the
+        # engine reserves as "no page" (bake.PAGE_SET_BASE). Carry that page
+        # under the first free set id instead; no car body poly names set 0.
+        free = next(i for i in range(1, 255) if i not in page_entries)
+        page_entries[free] = page_entries.pop(0)
+        details = [(free if pi == 0 else pi, d) for pi, d in details]
+        for r in pal["records"]:
+            if r["tpageindex"] == 0:
+                r["tpageindex"] = free
+        warnings.append("source page set 0 (the wheel page) is carried as "
+                        "set %d: 0 is the engine's no-page id" % free)
+    # D1 cars sit on D2-usable slots (5/6/7 do not exist in D2); D2 keeps its own
+    d1_dest = {}
+    if is_d1:
+        if dest_slot is None:
+            d1_dest = dict(d1_car_slots(city, table, blob, warnings))
+        else:
+            d1_dest = {m: dest_slot for m in populated_slots(table["offsets"])}
+    wheel_names = (set(n for v in wheel_sources.values() for n in v)
+                   if is_d1 else set(WHEEL_DETAIL_NAMES))
 
     # --- models -----------------------------------------------------------
     cars = []
@@ -1131,12 +1431,16 @@ def export_one(lev_path, out_root, models_filter, variants, make_bank,
     for m in populated_slots(table["offsets"]):
         if models_filter is not None and m not in models_filter:
             continue
+        if is_d1 and m not in d1_dest:
+            continue
         c, d, l = table["offsets"][m]
         car_id = "%s_model%d" % (city, dest_slot if dest_slot is not None else m)
         car = {"id": car_id, "model": m, "variants": {}, "sets": [],
                "cosmetics": m}
         if dest_slot is not None:
             car["slot"] = dest_slot
+        elif is_d1:
+            car["slot"] = d1_dest[m]
         variants_decoded = decode_variants(blob, table, m)
         blocks = model_blocks(blob, table, m)
         for variant in variants:
@@ -1212,7 +1516,7 @@ def export_one(lev_path, out_root, models_filter, variants, make_bank,
     # --- pages ------------------------------------------------------------
     wheel_sets = set()
     for pi, det in details:
-        if det.get("name") in WHEEL_DETAIL_NAMES:
+        if det.get("name") in wheel_names:
             wheel_sets.add(pi)
             used_sets.add(pi)
     missing = sorted(s for s in used_sets if s not in page_entries)
@@ -1222,6 +1526,7 @@ def export_one(lev_path, out_root, models_filter, variants, make_bank,
     included_sets = sorted(s for s in used_sets if s in page_entries)
 
     page_json = []
+    d1_paints = {}
     for s in included_sets:
         off, size, kind = page_entries[s]
         rows, page = pages1.read_page(blob, off, size)
@@ -1235,7 +1540,12 @@ def export_one(lev_path, out_root, models_filter, variants, make_bank,
                           for i, d in enumerate(page_dets)],
                  see_through=[(d["x"], d["y"], d["width"], d["height"], i)
                               for i, d in enumerate(page_dets)
-                              if d.get("name") in WHEEL_DETAIL_NAMES])
+                              if d.get("name") in wheel_names])
+        if is_d1:
+            got = d1_variant_pages(city_dir, png_rel, s, rows, idx, page_dets,
+                                   pal["records"], wheel_names)
+            if got:
+                d1_paints[s] = got
         with open(os.path.join(raw_dir, "pages", "PAGE_%d.bin" % s), "wb") as f:
             f.write(blob[off:off + size])
         page_json.append({
@@ -1266,16 +1576,25 @@ def export_one(lev_path, out_root, models_filter, variants, make_bank,
     if names:
         with open(os.path.join(city_dir, raw_files["texturenames"]), "wb") as f:
             f.write(names)
-    mnames = model_names(blob)
+    mnames = d1_model_names(blob) if is_d1 else model_names(blob)
     if mnames:
         with open(os.path.join(city_dir, raw_files["modelnames"]), "wb") as f:
             f.write(mnames)
 
     # --- cosmetics --------------------------------------------------------
-    lcf_path = find_lcf(lev_path)
+    lcf_path = None if is_d1 else find_lcf(lev_path)
     cos_records = []
     cos_json_path = os.path.join(raw_dir, "%s.cosmetics.json" % city)
-    if lcf_path:
+    d1_cos = {}
+    if is_d1:
+        try:
+            d1_cos = d1_cosmetics(lev_path, blob, city,
+                                  [(c["model"], c["slot"]) for c in cars],
+                                  warnings, donor_levels=donor_levels)
+        except Exception as e:
+            warnings.append("D1 cosmetics not derived: %s" % e)
+            d1_cos = {}
+    elif lcf_path:
         with open(lcf_path, "rb") as f:
             lcf_blob = f.read()
         try:
@@ -1298,6 +1617,10 @@ def export_one(lev_path, out_root, models_filter, variants, make_bank,
             })
     else:
         warnings.append("no %s.LCF beside %s" % (city, lev_path))
+    if d1_cos:
+        # one list indexed by source model, as write_handling reads it
+        cos_records = [d1_cos.get(i, b"\x00" * RECORD_SIZE)
+                       for i in range(max(d1_cos) + 1)]
 
     # --- textures json ----------------------------------------------------
     textures_json = {
@@ -1330,7 +1653,7 @@ def export_one(lev_path, out_root, models_filter, variants, make_bank,
     manifest = {
         "version": VERSION,
         "tool": TOOL,
-        "game": GAME,
+        "game": "D1" if is_d1 else GAME,
         "city": city,
         "bank_name": name,
         "cell_size": scalemodels.D2_CELL_SIZE,
@@ -1360,12 +1683,16 @@ def export_one(lev_path, out_root, models_filter, variants, make_bank,
             if os.path.isdir(_p) and not os.listdir(_p):
                 os.rmdir(_p)
         extras["wheels"] = assets.export_wheels(city_dir, page_rel, details,
-                                                set(included_sets), warnings)
+                                                set(included_sets), warnings,
+                                                sources=wheel_sources)
     except Exception as e:
         warnings.append("wheels not exported: %s" % e)
     sound_report = {}
     cache = {}
-    for c in cars:
+    if is_d1 and cars:
+        warnings.append("Driver 1 has no VOICES2.BLK: no car sounds exported "
+                        "(the host city's play)")
+    for c in ([] if is_d1 else cars):
         try:
             got = assets.export_sounds(city_dir, city, c["id"], c["model"],
                                        lev_path, warnings, cache)
@@ -1374,14 +1701,19 @@ def export_one(lev_path, out_root, models_filter, variants, make_bank,
             got = None
         if got:
             extras["sounds"][c["id"]], sound_report[c["id"]] = got
-    extras["paints"] = assets.recover_paints(textures_json["palette"]["records"],
-                                             included_sets)
+    if is_d1:
+        # exact rows, not the single-colour guess: see d1_variant_pages
+        extras["paints"] = d1_paints
+    else:
+        extras["paints"] = assets.recover_paints(
+            textures_json["palette"]["records"], included_sets)
     _write_json(os.path.join(raw_dir, "paints.json"),
                 {"note": "best effort: dominant colour per civ palette column; "
                          "the exact retail rows stay in pallet.bin/palette.json",
                  "sets": {str(k): v for k, v in extras["paints"].items()}})
     try:
-        siren = assets.export_siren(city_dir, city, lev_path, warnings)
+        siren = (None if is_d1 else
+                 assets.export_siren(city_dir, city, lev_path, warnings))
     except Exception as e:
         warnings.append("siren not exported: %s" % e)
         siren = None
@@ -1390,7 +1722,10 @@ def export_one(lev_path, out_root, models_filter, variants, make_bank,
         extras["siren"] = siren
     _write_json(os.path.join(raw_dir, "sounds.json"), sound_report)
     if cos_records:
-        assets.write_handling(city_dir, cars, cos_records, cosmetics_fields)
+        assets.write_handling(city_dir,
+                              [c for c in cars
+                               if not is_d1 or c["model"] in d1_cos],
+                              cos_records, cosmetics_fields)
     _write_json(manifest_path, manifest)   # warnings may have grown
 
     write_rebake(city_dir, name, city)
@@ -1402,13 +1737,43 @@ def export_one(lev_path, out_root, models_filter, variants, make_bank,
     # bank.json + cars/ alone (carbank_bake). Then the scratch goes.
     if make_bank:
         import carbank_bake
-        ok, _bake_warnings = carbank_bake.bake_bank(
-            os.path.join(city_dir, "bank.json"), bank_dir, scale=1)
-        manifest["bank"] = {"lev": os.path.join(bank_dir, name + ".LEV"),
-                            "lcf": os.path.join(bank_dir, name + ".LCF")}
-        if not ok:
-            warnings.append("bake checks failed; see build/%s.report.json"
-                            % name)
+        bank_json = os.path.join(city_dir, "bank.json")
+        try:
+            ok, _bake_warnings = carbank_bake.bake_bank(bank_json, bank_dir,
+                                                        scale=1)
+        except (SystemExit, Exception) as e:
+            if not is_d1:
+                raise
+            # A Driver 1 level is still worth exporting when its bank cannot
+            # be baked as it stands (a wheel sprite on a crowded world page,
+            # a car whose pages the level does not carry). First drop the
+            # wheel declaration - the host's wheels are kept - then give up
+            # on the bank only, leaving every exported asset in place.
+            ok = None
+            if extras["wheels"]:
+                warnings.append("bank with wheels failed (%s); retrying with "
+                                "the host level's wheels" % e)
+                extras["wheels"] = {}
+                write_bank_json(city_dir, city, cars, included_sets,
+                                bank_order, os.path.basename(lev_path),
+                                extras, name=name, source=kind_name,
+                                obj_scale=obj_scale)
+                try:
+                    ok, _bake_warnings = carbank_bake.bake_bank(
+                        bank_json, bank_dir, scale=1)
+                except (SystemExit, Exception) as e2:
+                    e = e2
+            if ok is None:
+                warnings.append("bank not built: %s. The exported OBJ/PNG/"
+                                "JSON assets are complete; fix bank.json and "
+                                "run rebake" % e)
+                make_bank = False
+        if make_bank:
+            manifest["bank"] = {"lev": os.path.join(bank_dir, name + ".LEV"),
+                                "lcf": os.path.join(bank_dir, name + ".LCF")}
+            if not ok:
+                warnings.append("bake checks failed; see build/%s.report.json"
+                                % name)
     shutil.rmtree(raw_dir, ignore_errors=True)
 
     # Print a compact, useful summary.
@@ -1418,7 +1783,10 @@ def export_one(lev_path, out_root, models_filter, variants, make_bank,
              len(pal["records"])))
     for cid in sorted(covered):
         print("  %-18s sets %s" % (cid, covered[cid]))
-    if any(c["model"] == 0 for c in cars):
+    if is_d1:
+        print("  slots: %s" % ", ".join("model %d -> %d" % (c["model"], c["slot"])
+                                       for c in cars))
+    elif any(c["model"] == 0 for c in cars):
         print("  model 0 (cop): exported")
     else:
         print("  model 0 (cop): empty in this level (clean offset -1)")
@@ -3340,11 +3708,12 @@ def parse_slots(text):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        description="Export Driver 2 cars, their pages/palettes and cosmetics, "
-                    "and build a carhacks-loadable bank.",
+        description="Export Driver 2 or Driver 1 cars, their pages/palettes "
+                    "and cosmetics, and build a carhacks-loadable bank.",
         formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("path", nargs="?",
-                    help="a Driver 2 .LEV, or a LEVELS directory with --all")
+                    help="a Driver 2 or Driver 1 .LEV, or a LEVELS directory "
+                         "with --all")
     ap.add_argument("-o", "--out", default=None,
                     help="output directory (export default: tools/car/out/exportd2; "
                          "rebuild default: the manifest's bank directory)")
@@ -3360,6 +3729,10 @@ def main(argv=None):
                          "(do not pass 2048/3000, that is the Driver 1 ratio "
                          "and shrinks these cars). The bake then uses "
                          "declare.scale 1")
+    ap.add_argument("--donor-levels", metavar="DIR",
+                    help="Driver 1 only: a Driver 2 LEVELS folder whose .LCFs "
+                         "seed the derived handling (default: DRIVER2/LEVELS "
+                         "beside the D1 install)")
     ap.add_argument("--variants", default="clean,damaged,low",
                     help="variants to export (default: clean,damaged,low)")
     ap.add_argument("--no-bank", action="store_true",
@@ -3405,7 +3778,8 @@ def main(argv=None):
             try:
                 entry = export_one(path, out_root, models_filter, variants,
                                    not args.no_bank, bank_name=args.name,
-                                   obj_scale=args.obj_scale)
+                                   obj_scale=args.obj_scale,
+                                   donor_levels=args.donor_levels)
             except SystemExit as e:
                 print("skip %s: %s" % (os.path.basename(path), e))
                 continue
@@ -3419,7 +3793,8 @@ def main(argv=None):
             try:
                 entry = export_one(path, out_root, {m}, variants,
                                    not args.no_bank, dir_name=name,
-                                   obj_scale=args.obj_scale)
+                                   obj_scale=args.obj_scale,
+                                   donor_levels=args.donor_levels)
             except SystemExit as e:
                 print("skip %s model %d: %s" % (os.path.basename(path), m, e))
                 entry = None
@@ -3430,7 +3805,7 @@ def main(argv=None):
             entries.append(entry)
 
     if not entries:
-        raise SystemExit("no Driver 2 car levels processed")
+        raise SystemExit("no car levels processed")
     index = write_index(out_root, entries)
     print("index: %s" % index)
     return 0

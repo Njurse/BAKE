@@ -59,10 +59,10 @@ python $T/cosmetics1.py --write $T/out/lcf     # writes and then re-reads each f
 
 ## Driver 2 cars: `exportd2.py`
 
-`exportd2.py` is the D2-only counterpart to the D1 bake. It reads one
-`DRIVER2/LEVELS/<CITY>.LEV` (and the sibling `<CITY>.LCF`) and writes an
-editable, self-contained package plus a carhacks-loadable bank. Driver 1 stays
-with `bake.py` / `d1pool.py`.
+`exportd2.py` reads one `DRIVER2/LEVELS/<CITY>.LEV` (and the sibling
+`<CITY>.LCF`) and writes an editable, self-contained package plus a
+carhacks-loadable bank. It also reads Driver 1 levels (see below);
+`bake.py` / `d1pool.py` remain the pooled multi-city D1 transplant.
 
 ```sh
 D2=src_rebuild/bin/Release_dev/DRIVER2/LEVELS
@@ -107,6 +107,39 @@ ordered list of car IDs fills the D2-usable slots (0-4 then 8-12) in order. Slot
 with no car stay `-1`, and the `.LCF` is rebuilt in the same slot order.
 `--no-bank` stops after the source package. Generated output lives under the
 gitignored `tools/car/out/`.
+
+## Driver 1 levels through `exportd2.py`
+
+The same command takes a Driver 1 `DRIVER/LEVELS/<CITY>.LEV` and writes the
+same bank folder (OBJ/MTL, page PNGs, `handling.json`, `bank.json`, `build/`):
+
+```sh
+D1=src_rebuild/bin/Release_dev/DRIVER/LEVELS
+python $T/exportd2.py $D1/FRISCO.LEV -o $T/out/exportd2
+python $T/exportd2.py $D1 --all -o $T/out/exportd2
+```
+
+What differs from a Driver 2 export:
+
+* OBJs are written at `2048/3000` (D1 -> D2 cell ratio), so the bank still
+  bakes at `declare.scale` 1. `--obj-scale 1` keeps raw D1 units.
+* Each page PNG draws every texture with its own CLUT row. The D1 colour
+  variants (`LUMP_PALLET` palette 0..3) are written beside it as
+  `PAGE_<set>_palette<N>.png` and declared as image paints, so the bake
+  carries the exact retail rows instead of a guessed body colour.
+* Cars move onto the D2-usable slots (`bake.destination_slots`: D1 models
+  5/6/7 have no D2 slot); the car id keeps the D1 model number and
+  `bank_order` names the slot.
+* D1 has no `.LCF`: `handling.json` is derived by `cosmetics1` from the
+  nearest-size Driver 2 car (`DRIVER2/LEVELS` beside the install, or
+  `--donor-levels DIR`).
+* The wheel sprites live on D1 page set 0, which the engine reserves, so that
+  page is carried under the first free set id.
+* No sounds (D1 has no `VOICES2.BLK`). If the bank cannot bake (IVIEW's cars
+  name pages the level does not carry, TRAIN's three civ cars are untextured)
+  the assets are still exported and the bank is skipped with a warning.
+
+`pages1.py --write` now also paints each texture with its own CLUT row.
 
 ## Demo HAVANA (`DRIVER2DEMO/LEVELS`)
 

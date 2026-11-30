@@ -395,6 +395,12 @@ def write_pages(blob, path, out_root):
     os.makedirs(d, exist_ok=True)
     info = {"level": name, "tpage_offset": ofs, "tpage_amount": ti["tpage_amount"],
             "nperms": ti["nperms"], "nspecpages": ti["nspecpages"], "pages": []}
+    # each texture on a page draws with its OWN CLUT row (detail i -> row i,
+    # texture.c texture_cluts[page][i]); painting the whole page with row 0
+    # gave every texture but the first the wrong colours
+    dets = {}
+    for pi, det in details(blob):
+        dets.setdefault(pi, []).append(det)
     for s, o, z in entries:
         rows, page = read_page(blob, o, z)
         idx = []
@@ -403,8 +409,16 @@ def write_pages(blob, path, out_root):
                 idx.append(xb & 0xF)
                 idx.append(xb >> 4)
         pal = clut_rgb(rows[0]) if rows else [(0, 0, 0)] * 16
+        pix = [pal[v] for v in idx]
+        for ri, det in enumerate(dets.get(s, [])):
+            if ri >= len(rows):
+                break
+            rp = clut_rgb(rows[ri])
+            for y in range(det["y"], min(256, det["y"] + det["height"])):
+                for x in range(det["x"], min(256, det["x"] + det["width"])):
+                    pix[y * 256 + x] = rp[idx[y * 256 + x]]
         im = Image.new("RGB", (256, 256))
-        im.putdata([pal[v] for v in idx])
+        im.putdata(pix)
         png = "PAGE_%d.png" % s
         im.save(os.path.join(d, png))
         info["pages"].append({

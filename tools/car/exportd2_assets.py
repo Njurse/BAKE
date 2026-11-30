@@ -131,14 +131,18 @@ def write_car_mtls(city_dir, cars, materials, page_rel):
                         % (key, rel.replace("\\", "/")))
 
 
-def export_wheels(city_dir, page_rel, details, included_sets, warnings):
+def export_wheels(city_dir, page_rel, details, included_sets, warnings,
+                  sources=None):
+    """`sources` overrides WHEEL_SOURCES ({variant: (detail name, ...)}):
+    Driver 1 names its wheel sprites differently and exportd2 reads them off
+    the level's own wheel models."""
     from PIL import Image
     found = {}
     for pi, d in details:
         if pi in included_sets and d.get("name") and d["name"] not in found:
             found[d["name"]] = (pi, d)
     decl = {}
-    for variant, names in WHEEL_SOURCES.items():
+    for variant, names in (sources or WHEEL_SOURCES).items():
         hit = next((found[n] for n in names if n in found), None)
         if hit is None:
             continue
