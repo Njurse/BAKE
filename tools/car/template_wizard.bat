@@ -38,7 +38,7 @@ if "%C%"=="3" call "%BANK%\rebake.bat"
 if "%C%"=="4" call "%BANK%\preview.bat"
 if "%C%"=="5" call "%BANK%\playtest.bat"
 if "%C%"=="6" (
-    if "%EXEDIR%"=="" (echo   no game tree found for this bank) else python "%CAR%\register_city.py" @NAME@ "%MIRROR%\@NAME@.LEV" "%EXEDIR%"
+    if "%EXEDIR%"=="" (echo   no game tree found for this bank) else python "%CAR%\register_city.py" "@NAME@" "%MIRROR%\@NAME@.LEV" "%EXEDIR%"
 )
 if "%C%"=="7" python "%CAR%\make_write_scripts.py" "%BANK%\bank.json" --force
 if "%C%"=="8" start "" explorer "%BANK%"

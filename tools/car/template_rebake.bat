@@ -66,7 +66,7 @@ if not "%MIRROR%"=="" (
     echo   installed to %MIRROR%
 )
 if "%EXEDIR%"=="" exit /b 0
-python "%CAR%\register_city.py" @NAME@ "%MIRROR%\@NAME@.LEV" "%EXEDIR%"
+python "%CAR%\register_city.py" "@NAME@" "%MIRROR%\@NAME@.LEV" "%EXEDIR%"
 rem ---- pick the car for the test/preview (bank.json order) ----
 set /a N=0
 for /f "usebackq tokens=1,2" %%A in (`python -c "import json;[print(o['slot'],o['car']) for o in json.load(open(r'%BANK%\bank.json'))['declare']['order']]"`) do (
@@ -99,7 +99,7 @@ if "%PICKC%"=="4" set "CITY=rio"
 if "%CITY%"=="" (echo   exit - not launching. & exit /b 0)
 if not exist "%EXEDIR%\JERICHO_dev.exe" (echo FAILED: no game at %EXEDIR% & exit /b 1)
 rem point carhacks.ini's import at the picked car: resident slot 5 = this bank
-python "%CAR%\register_city.py" @NAME@ "%MIRROR%\@NAME@.LEV" "%EXEDIR%" --use !PSLOT!
+python "%CAR%\register_city.py" "@NAME@" "%MIRROR%\@NAME@.LEV" "%EXEDIR%" --use !PSLOT!
 echo   launching Take a Ride in %CITY% with @NAME@ !PCAR!...
 pushd "%EXEDIR%"
 start "" "JERICHO_dev.exe" -nointro -level %CITY% -car !PSLOT! -gamemode takeadrive -weather none -time day
