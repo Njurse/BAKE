@@ -126,7 +126,7 @@ def normals_for(model):
     return face, pt, [list(p.v) for p in model.polys], "synthesised"
 
 
-def geom_record(index, sources, model):
+def geom_record(index, sources, model, damaged=None):
     vs = model.vertices
     xs = [v[0] for v in vs]
     ys = [v[1] for v in vs]
@@ -137,7 +137,7 @@ def geom_record(index, sources, model):
         polys.append({"kind": p.kind, "set": p.texture_set, "id": p.texture_id,
                       "v": list(p.v), "n": pn[k], "uv": [list(u) for u in p.uv],
                       "color": list(p.color)})
-    return {
+    rec = {
         "version": 1,
         "pool_index": index,
         "sources": sources,
@@ -152,6 +152,14 @@ def geom_record(index, sources, model):
         "vertices": [list(v) for v in vs],
         "polys": polys,
     }
+    # Driver 1's own dented vertices. A damaged block is the clean polys plus
+    # these, so they only mean something against a clean mesh of the same size.
+    # Some D1 damaged blocks carry more vertices than their clean model (IVIEW
+    # 6/7/8: 128 against 121/127/105); the clean polys never index past their own
+    # count, so the extras are dropped. A SHORTER damaged block cannot be paired.
+    if damaged is not None and len(damaged.vertices) >= len(vs):
+        rec["damaged_vertices"] = [list(v) for v in damaged.vertices[:len(vs)]]
+    return rec
 
 
 def _png(path, w, h, pix):
@@ -300,7 +308,8 @@ def collect(levels_dir, variants):
                     items[seen[key]]["sources"].append(src)
                     continue
                 seen[key] = len(items)
-                items.append({"sources": [src], "model": model})
+                items.append({"sources": [src], "model": model,
+                              "damaged": models.get("damaged")})
     return items, skipped
 
 
@@ -334,7 +343,7 @@ def main(argv=None):
         obj = os.path.join(pooldir, stem + ".obj")
         geom = os.path.join(pooldir, stem + "_geom.json")
         write_obj(obj, item["model"])
-        rec = geom_record(i, item["sources"], item["model"])
+        rec = geom_record(i, item["sources"], item["model"], item.get("damaged"))
         with open(geom, "w") as f:
             json.dump(rec, f, indent=1)
         index["items"].append({

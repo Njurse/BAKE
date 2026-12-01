@@ -283,6 +283,27 @@ def records_for_city(levels_dir, city, donor_recs, donor_bb, wheel_model,
                            model_id=src_m, is_cop=dst_m in cop_dest)
         remapped[dst_m] = (dst_m, rec, di, wheelbase, track)
         SLOT_MAP[city].append([src_m, dst_m])
+    # Bonus cars (the red Buick in Beta Miami): the same record rules as any other
+    # D1 body, on the car's own vertices. The .LEV bake builds the very same car from
+    # bake.bonus_geoms, so the model and its record cannot disagree about the slot.
+    for name, dest, built in bake.bonus_geoms(
+            city, levels_dir, *BONUS_ARGS,
+            taken={m for m in range(len(remapped)) if remapped[m][1] is not None}):
+        if remapped[dest][1] is not None:
+            continue                     # a real car already holds that slot
+        verts = [tuple(v) for v in built["geom"]["vertices"]]
+        bmin, bmax = wheelgeom.body_bbox(verts)
+        half = [(bmax[i] - bmin[i]) / 2.0 * SCALE for i in range(3)]
+        di = donors[donor_index(half, donor_halves)]
+        drec = donor_recs[di]
+        dcentres = engine_wheel_positions(drec["wheelDisp"], drec["sA"][5])
+        centres = wheelgeom.placement_from_donor(verts, donor_bb[di], dcentres, SCALE)
+        zs = sorted(c[2] for c in centres)
+        track = (max(c[0] for c in centres) - min(c[0] for c in centres)) / 2.0
+        rec = build_record(verts, SCALE, centres, _wheel_radius(wheel_model, SCALE),
+                           drec, donor_bb[di], model_id=None, is_cop=False)
+        remapped[dest] = (dest, rec, di, zs[-1] - zs[0], track)
+        SLOT_MAP[city].append([-1, dest])
     for gap in bake.D2_GAP_MODELS:
         if remapped[gap][1] is not None:
             raise SystemExit("%s would put a record on model %d, which no Driver 2 "
@@ -519,6 +540,8 @@ BORROWED_FIELDS = ("headLight", "frontInd", "backInd", "brakeLight", "revLight",
 # number a person knows ("Newcastle slot 1") and translate it, instead of every
 # caller re-deriving the mapping and one of them getting it wrong.
 SLOT_MAP = {}
+# (--bonus text, --no-bonus) for bake.bonus_geoms; the default is the city's own.
+BONUS_ARGS = (None, False)
 
 
 def write_city_sidecar(out_dir, city, got, donor_city, fallback):
@@ -798,9 +821,15 @@ def main(argv=None):
     ap.add_argument("--simulate", metavar="DIR",
                     help="read the .LCF files in DIR the way the ENGINE reads them")
     ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--bonus", default=None, metavar="CAR[:MODEL]",
+                    help="bonus car record(s) to write, as bake.py --bonus")
+    ap.add_argument("--no-bonus", action="store_true",
+                    help="write no bonus-car record, even for Beta Miami")
     ap.add_argument("--cities", default="",
                     help="comma-separated subset of %s" % (D1_CITIES,))
     args = ap.parse_args(argv)
+    global BONUS_ARGS
+    BONUS_ARGS = (args.bonus, args.no_bonus)
     if args.selftest:
         return selftest()
     if args.build:

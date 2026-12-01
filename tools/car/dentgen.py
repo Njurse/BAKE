@@ -274,13 +274,26 @@ def _stock_table(m, stock, block, half):
     return zv, zp, levels, summary
 
 
-def build_dent_body(models_body, pages_by_set, damage_modes=None):
+ROOF_TOP_SHARE = 0.25     # strict: polys centred in the top quarter of the body are the roof
+MAX_FILL_SHARE = 0.6      # strict: ...and no one index may be more than this share of the target
+MIN_ART_INDICES = 3       # strict: a shift target needs this many distinct texels to be art
+
+
+def build_dent_body(models_body, pages_by_set, damage_modes=None, strict=False):
     """(LUMP_CAR_DENTING body or None, {slot: summary}).
 
     `pages_by_set` is {set: baked page entry bytes}.
     `damage_modes` is {slot: "d1"|"auto"}; absent slots default to "auto".
     "auto": probe page art to pick D per poly (see the module docstring).
-    "d1": D=1 for all textured denting polys (vanilla: +64 light, +128 heavy)."""
+    "d1": D=1 for all textured denting polys (vanilla: +64 light, +128 heavy).
+
+    `strict` (the Driver 1 bake) adds two guards the Driver 2 banks do not need:
+      * a shift target must look like art, not a flat fill. A D1 page leaves its
+        unused area one opaque index, which "auto" mistook for damage art: glass
+        and sign decals shifted onto it and went solid black.
+      * roof polys (top quarter of the body) never shift. Driver 2's own tables
+        keep the roof out of every zone, so a roof only ever shows its clean
+        art; D1's roof dent art belongs to the rollover look, not a hit."""
     if damage_modes is None:
         damage_modes = {}
     models = decode_clean_models(models_body)
@@ -308,10 +321,15 @@ def build_dent_body(models_body, pages_by_set, damage_modes=None):
             return False
         cov = covered[p.texture_set]
         good = 0
+        seen = {}
         for u, v in tx:
             t = v * 256 + u + shift
             if not cov[t] and row[idx[t]] != 0:
                 good += 1
+                seen[idx[t]] = seen.get(idx[t], 0) + 1
+        if strict and (len(seen) < MIN_ART_INDICES
+                       or max(seen.values()) > MAX_FILL_SHARE * len(tx)):
+            return False
         return good >= max(1, HIT_FRACTION * len(tx))
 
     blocks = {}
@@ -321,6 +339,8 @@ def build_dent_body(models_body, pages_by_set, damage_modes=None):
         if not verts:
             continue
         half = max(abs(v[2]) for v in verts) or 1
+        ymin = min(v[1] for v in verts)
+        roof_y = ymin + ROOF_TOP_SHARE * ((max(v[1] for v in verts) - ymin) or 1)
 
         mode = damage_modes.get(slot, "auto")
 
@@ -346,6 +366,8 @@ def build_dent_body(models_body, pages_by_set, damage_modes=None):
         for pi, p in enumerate(m.polys[:LEVELS]):
             tx = poly_texels.get((slot, pi))
             d = 2
+            if strict and p.v and sum(verts[i][1] for i in p.v) / len(p.v) <= roof_y:
+                tx = None           # the roof stays on its clean art
             if tx:
                 if mode == "auto":
                     # probe the page: only shift if damage art lands there

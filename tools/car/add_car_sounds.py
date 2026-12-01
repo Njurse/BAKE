@@ -51,7 +51,7 @@ POLICE_MODELS = {
 }
 HORN8_MODELS = {
     "MIAMI": (4,), "FRISCO": (4,), "LA": (4,), "NEWYORK": (4,),
-    "NEWCASTLE": (3,), "BETAMIAMI": (3,),
+    "NEWCASTLE": (3,), "BETAMIAMI": (3, 2),   # 2 = the red Buick bonus car, same horn as the slot-3 buick
 }
 SMALL_MODELS = {"FRISCO": (3,), "BETAMIAMI": (1,)}
 SIREN_SAMPLE_RETAIL = 4

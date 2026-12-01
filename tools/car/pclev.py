@@ -379,11 +379,14 @@ def _face_normal(verts, f):
     return (nx / L, ny / L, nz / L)
 
 
-def write_obj(path, verts, norms, faces, name="model", scale=1.0, setmap=None):
+def write_obj(path, verts, norms, faces, name="model", scale=1.0, setmap=None,
+              idfn=None):
     """Write an OBJ for a decoded PC model.
 
     UVs are written in file order (u/255, 1-v/255).  Textured faces become
     ``set<S>_id0``, flat-textured ``set<S>_id0_ft`` and untextured ``flat``.
+    ``idfn(face)`` (optional) returns the texture id M to write instead of 0,
+    which is how a caller decides which faces share a CLUT row.
     """
     smap = obj_setmap(faces, setmap)
     vt, vn = [], []
@@ -410,10 +413,11 @@ def write_obj(path, verts, norms, faces, name="model", scale=1.0, setmap=None):
     for f in faces:
         if len(f.v) < 3:
             continue
+        tid = idfn(f) if idfn else 0
         if f.kind in ("GT3", "GT4"):
-            mat = "set%d_id0" % smap[f.texture]
+            mat = "set%d_id%d" % (smap[f.texture], tid)
         elif f.kind in ("FT3", "FT4"):
-            mat = "set%d_id0_ft" % smap[f.texture]
+            mat = "set%d_id%d_ft" % (smap[f.texture], tid)
         else:
             mat = "flat"
         toks = []

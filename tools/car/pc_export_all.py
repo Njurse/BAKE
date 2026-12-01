@@ -5,9 +5,27 @@ For each car it writes an OBJ (materials set<N>_id0 / flat) and the car's
 texture page(s) as PNG, plus index.json. Read-only against the install.
 
 The page layout (Miami) is 30 x 256 x 4-byte XRGB palettes, then pages 0..136
-of 64 KB (8-bit) or 128 KB (16-bit). The 8-bit set is the .d3d page list minus
-the four 16-bit player-car pages it wrongly lists (70, 71, 116, 117) plus the
-8-bit taxi page 66 it omits.
+back to back, 64 KB for an 8-bit page and 128 KB for a 16-bit (RGB555) page.
+The .d3d lists the pages that carry palette variants, which is NOT the same as
+the 8-bit pages. Measured against the data (high-bit scan, the full-screen
+title art, the sky pictures on 116/117, and a layout that lands every page on
+the right byte and ends exactly 610 bytes before the end of the lump):
+
+    Each page also carries 4 bytes of its own and the first page starts 66
+    bytes in: page k begins at (sum of the earlier pages) + 66 + 4*k. Measured
+    by scanning every page for the start byte that makes it coherent: the
+    best shift is 66, 70, 74 ... 610, one step of 4 per page, and the last
+    page then ends exactly at the end of the lump (610 = 66 + 4 * 136).
+    Without it every page is sheared sideways (panels appear mirrored or
+    swapped between sides).
+
+    8-bit  = the .d3d pages, minus the 16-bit ones it also lists
+             (59 and 63 are title-screen art, 70 and 71 are player cars)
+             plus page 57 (a small 8-bit page the .d3d omits)
+    16-bit = everything else (0-2, 25, 50, 59-63, 66-115, 118-136)
+
+Page 66 is the PLAYERCAR2 truck and is 16-bit, like 67-115. 116/117 are the
+8-bit sky pictures. This is Miami's layout; other levels have not been checked.
 """
 import argparse
 import json
@@ -20,13 +38,17 @@ sys.path.insert(0, HERE)
 import pclev  # noqa: E402
 from PIL import Image  # noqa: E402
 
-D3D_8BIT_SPURIOUS = {70, 71, 116, 117}
-D3D_8BIT_EXTRA = {66}
+D3D_16BIT_LISTED = {59, 63, 70, 71}   # in the .d3d (palette variants) but 16-bit
+PAGE_HEAD, PAGE_GAP = 66, 4          # bytes before page 0; bytes after each page
+D3D_8BIT_EXTRA = {57}                 # 8-bit but absent from the .d3d
 CAR_PREFIX = ("PLAYERCAR", "CIVCAR", "COPCAR")
 
 
 def rgb555(v):
-    return ((v & 31) << 3, ((v >> 5) & 31) << 3, ((v >> 10) & 31) << 3)
+    """PC 16-bit texels are 5-5-5 with RED in the top bits (B in the low 5).
+    Read the other way round every red car is blue and the taxi is cyan;
+    checked against the community buickclean.bmp (the retail blue-grey Buick)."""
+    return (((v >> 10) & 31) << 3, ((v >> 5) & 31) << 3, (v & 31) << 3)
 
 
 def decode16(blob, off):
@@ -86,12 +108,12 @@ def load_palettes(level):
 def page_layout(level, d3d_pages):
     tex = pclev.lump_of(level.lumps, pclev.LUMP_TEXTURES)
     start = tex[1] + 4 + 30 * 1024
-    eight = (set(d3d_pages) - D3D_8BIT_SPURIOUS) | D3D_8BIT_EXTRA
+    eight = (set(d3d_pages) - D3D_16BIT_LISTED) | D3D_8BIT_EXTRA
     offsets = {}
-    off = start
+    off = start + PAGE_HEAD
     for p in range(137):
         offsets[p] = (off, p in eight)
-        off += 65536 if p in eight else 131072
+        off += (65536 if p in eight else 131072) + PAGE_GAP
     return offsets
 
 

@@ -30,6 +30,7 @@ Usage:
     python bake.py --pool DIR/pool.json [--out DIR] [--first N]
 """
 
+import damagemesh             # Driver 1 damaged vertices, mirrored across the fascia
 import d1pool                 # source_file(): a city is not always named after its file
 import argparse
 import json
@@ -92,6 +93,14 @@ PAGE_SET_BASE = 1
 DATA1_OFF = 2048            # as in the real level files
 MODEL_HDR = 36              # sizeof(MODEL): 9 fields, 36 bytes
 FLAT_COLOR = (0x7F, 0x7F, 0x7F)
+
+# Bonus cars: bodies that are not in the city's own level but ride in its free
+# compliant slots. The pseudo-level named here has no .LEV; its page entries are
+# registered in EXTRA_PAGES by add_bonus_cars (set -> page entry), and the page
+# plan / palette builder read them from there instead of from a level file.
+# BONUS_CITIES is the default per city; --bonus overrides it, --no-bonus clears it.
+EXTRA_PAGES = {}
+BONUS_CITIES = {"BETAMIAMI": {"REDBUICK": None}}   # city -> {car: model; None = first free compliant slot}
 
 # Beta Miami's early name table names 33 car paint schemes. The bake groups
 # the level's named models into the 8 BODIES those schemes paint; this list is
@@ -472,7 +481,20 @@ def build_car_models_lump(items, stats=None):
         clean = build_model_record(g["vertices"], g["polys"],
                                    g.get("face_normals"), g.get("point_normals"),
                                    it["scale"], stats=stats)
-        dam = build_damaged_record(g["vertices"], it["scale"], clean)
+        dverts = g["vertices"]
+        if g.get("damaged_vertices") and len(g["damaged_vertices"]) == len(g["vertices"]):
+            # Driver 1's own dent, with the fascia dent copied across to the side
+            # it left clean. Without damaged_vertices (a pool from before this
+            # existed) the damaged block stays the clean mesh, as it used to.
+            dverts, filled = damagemesh.mirror_fascia(
+                [tuple(v) for v in g["vertices"]],
+                [tuple(v) for v in g["damaged_vertices"]])
+            if stats is not None:
+                stats["damaged_models"] = stats.get("damaged_models", 0) + 1
+                stats["mirrored_vertices"] = stats.get("mirrored_vertices", 0) + filled
+        elif stats is not None:
+            stats["clean_copy_damaged"] = stats.get("clean_copy_damaged", 0) + 1
+        dam = build_damaged_record(dverts, it["scale"], clean)
         # A THIRD block is not optional, however little it is used: the engine's
         # GetCarImportModels rejects a model outright unless all three offsets are
         # present AND strictly increasing (clean < damaged < low). Writing only two
@@ -891,6 +913,8 @@ def build_pallet(page_list, levels_dir, remap, tex_remap, items=None, wheels=Non
         by_level.setdefault(level, []).append((new_set, old_set))
 
     for level in by_level:
+        if level in EXTRA_PAGES:
+            continue        # a bonus car's page: its rows are filled from the page below
         with open(os.path.join(levels_dir, d1pool.source_file(level, levels_dir) + ".LEV"), "rb") as handle:
             blob = handle.read()
         pal = pages1.pallet_lump(blob)
@@ -1181,6 +1205,18 @@ def build_page_plan(items, levels_dir, wheels=None, grey_fallback=False):
             key = (level, setid)
             if key in remap:
                 continue
+            if level in EXTRA_PAGES:
+                entry = EXTRA_PAGES[level].get(setid)
+                if entry is None:
+                    continue
+                remap[key] = PAGE_SET_BASE + len(perms) + len(specs)
+                tm = tex_remap.get(key)
+                if tm:
+                    entry = _compact_page_entry(entry, tm)
+                # The special list: the permanent list is a fixed 16-slot region and
+                # a city's own pages already use most of it.
+                specs.append((remap[key], level, setid, entry, len(entry)))
+                continue
             if level not in listed:
                 blob = open(os.path.join(levels_dir, d1pool.source_file(level, levels_dir) + ".LEV"), "rb").read()
                 ofs, entries, ti = pages1.level_pages(blob)
@@ -1277,6 +1313,22 @@ def build_file(items, perms, specs, levels_dir, remap, tex_remap, wheels=None,
         flags = bytes(1 if m in siren_models else 0 for m in range(MAX_CAR_MODELS)) + b"\x00" * 3
         seg += struct.pack("<ii", LUMP_CAR_SIRENS, len(flags)) + flags
         seg += b"\x00" * ((4 - len(seg) % 4) % 4)
+
+    # Per-model damage zones and levels (LUMP_CAR_DENTING). Without it the engine
+    # gives an imported car an EMPTY table (denting.c), so nothing dents at all.
+    # Never blocks a bake: a failure leaves the cars undented, as before.
+    try:
+        import dentgen
+        dent, dent_report = dentgen.build_dent_body(
+            car, {s: e for s, _l, _o, e, _z in perms + specs}, strict=True)
+    except Exception as e:
+        print("   damage table: not written (%s)" % e)
+        dent, dent_report = None, {}
+    if dent:
+        seg += struct.pack("<ii", dentgen.LUMP_CAR_DENTING, len(dent)) + dent
+        seg += b"\x00" * ((4 - len(seg) % 4) % 4)
+        if stats is not None:
+            stats["dent_models"] = len(dent_report)
 
     seg += segs
 
@@ -1627,6 +1679,89 @@ def verify_beta_miami_cars(blob, items, baked, perms, specs):
              sum(1 for it in items if it.get("geom") is not None), len(allowed)))
 
 
+def bonus_request(city, bonus=None, no_bonus=False):
+    """{car name: destination model or None} for the bonus cars a city should carry.
+
+    `bonus` is the --bonus text ("REDBUICK" or "REDBUICK:2", comma separated); with
+    none given the city's BONUS_CITIES default applies (Beta Miami carries the red
+    Buick in its first free compliant model). `no_bonus` clears it."""
+    if no_bonus:
+        return {}
+    if bonus is None:
+        return dict(BONUS_CITIES.get(city, {}))
+    out = {}
+    for part in bonus.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        name, _sep, dst = part.partition(":")
+        name = name.strip().upper()
+        out[name] = int(dst) if dst.strip() else BONUS_CITIES.get(city, {}).get(name)
+    return out
+
+
+def bonus_geoms(city, levels_dir, bonus=None, no_bonus=False, taken=()):
+    """[(name, destination model, geom)] the bonus cars that CAN be built here.
+
+    The .LCF writer calls this too, so the cosmetics record and the model it
+    describes always agree on which cars exist and in which slot."""
+    import bonus_car
+    out = []
+    for name, dest in sorted(bonus_request(city, bonus, no_bonus).items()):
+        if name != bonus_car.NAME:
+            continue
+        if dest is None:
+            free = [m for m in D2_COMPLIANT_MODELS if m not in taken]
+            if not free:
+                continue
+            dest = free[0]
+        built = bonus_car.build(levels_dir)
+        if built is not None:
+            out.append((name, dest, built))
+    return out
+
+
+def add_bonus_cars(items, city, levels_dir, bonus=None, no_bonus=False):
+    """Put each bonus car in its free slot; returns the built cars (for reporting).
+
+    A slot that already holds a car, or PC art that is not on this machine, skips
+    that bonus with a message and never fails the bake."""
+    import bonus_car
+    done = []
+    for name, dest in sorted(bonus_request(city, bonus, no_bonus).items()):
+        if name != bonus_car.NAME:
+            print("   bonus car: %s is not a known bonus car" % name)
+            continue
+        if dest is None:
+            free = [m for m in D2_COMPLIANT_MODELS if items[m]["geom"] is None]
+            if not free:
+                print("   bonus car %s: no free model slot" % name)
+                continue
+            dest = free[0]
+        if not 0 <= dest < MAX_CAR_MODELS or dest in D2_GAP_MODELS:
+            print("   bonus car %s: model %d is not addressable by the engine" % (name, dest))
+            continue
+        if items[dest]["geom"] is not None:
+            print("   bonus car %s: model %d is already a car; skipped" % (name, dest))
+            continue
+        built = bonus_car.build(levels_dir)
+        if built is None:
+            print("   bonus car %s: its PC art (DRIVERPC/Levels/redbuick) is not beside "
+                  "this install; %s is baked without it" % (name, city))
+            continue
+        EXTRA_PAGES[name] = dict(built["pages"])
+        items[dest] = {"pool_index": dest, "geom": built["geom"],
+                       "scale": built["geom"]["scale"], "d1_slot": -1, "bonus": name}
+        done.append((dest, built))
+    return done
+
+
+def remove_bonus_cars(items, done):
+    for dest, built in done:
+        items[dest] = {"pool_index": dest, "geom": None, "scale": d1pool.SCALE}
+        EXTRA_PAGES.pop(built["name"], None)
+
+
 def bake_one_city(args, levels_dir):
     """Bake ONE Driver 1 city's own car models, in its own SLOT order.
 
@@ -1659,7 +1794,7 @@ def bake_one_city(args, levels_dir):
         _bb = model.bbox()
         if _bb is None or (_bb[5] - _bb[2]) < d1pool.MIN_LENGTH_RAW:
             continue
-        g = d1pool.geom_record(m, [(args.city, m)], model)
+        g = d1pool.geom_record(m, [(args.city, m)], model, variants.get("damaged"))
         by_slot[m] = {"pool_index": m, "geom": g, "scale": g["scale"]}
 
     # REMAP onto Driver 2's compliant models - do not write at Driver 1's numbers.
@@ -1695,8 +1830,20 @@ def bake_one_city(args, levels_dir):
                             args.city if args.city in SELF_WHEEL_CITIES
                             else WHEEL_SOURCE_CITY)
     grey = (args.city == "BETAMIAMI")
+    EXTRA_PAGES.clear()
+    bonus = add_bonus_cars(items, args.city, levels_dir, getattr(args, "bonus", None),
+                           getattr(args, "no_bonus", False))
     remap, tex_remap, perms, specs, (flat_set, flat_index) = build_page_plan(
         items, levels_dir, wheels, grey_fallback=grey)
+    if bonus and len(perms) > 16:        # (only the city's own pages can overflow it)
+        # The permanent list is a fixed 16-slot region; a bonus page that does not
+        # fit would corrupt the special list, so the city keeps its own cars only.
+        print("   bonus car: %d permanent pages would not fit the 16-slot list; "
+              "baking %s without it" % (len(perms), args.city))
+        remove_bonus_cars(items, bonus)
+        bonus = []
+        remap, tex_remap, perms, specs, (flat_set, flat_index) = build_page_plan(
+            items, levels_dir, wheels, grey_fallback=grey)
     for w in wheels:
         if w is None:
             continue
@@ -1733,6 +1880,9 @@ def bake_one_city(args, levels_dir):
             continue
         print("   slot %2d: %d verts, %d tris, normals %s"
               % (n, g["verts"], g["tris"], g.get("normals_source")))
+    for dest, built in bonus:
+        import bonus_car
+        print("   bonus car in model %d: %s" % (dest, bonus_car.describe(built)))
     print("   wheels: %s" % ", ".join(
         ("%s from %s" % (w["name"], w["level"])) if w else "absent" for w in wheels))
     print("   texture sets: %d permanent + %d special" % (len(perms), len(specs)))
@@ -1743,6 +1893,10 @@ def bake_one_city(args, levels_dir):
         print("   normal table: at the %d-entry byte limit, %d reference(s) reused "
               "the closest entry" % (MAX_POINT_NORMALS,
                                      bake_stats["normal_table_full"]))
+    print("   damage: %d model(s) with Driver 1's dented mesh (%d fascia vertices mirrored), "
+          "%d with a clean copy, damage table for %d model(s)"
+          % (bake_stats.get("damaged_models", 0), bake_stats.get("mirrored_vertices", 0),
+             bake_stats.get("clean_copy_damaged", 0), bake_stats.get("dent_models", 0)))
     problem, stats = verify(out)
     if stats:
         print("   normals: %d GT polys, table faces the geometry in %.1f%%"
@@ -1765,6 +1919,11 @@ def main(argv=None):
     ap.add_argument("--name", default="D1POOL.LEV", help="output file name")
     ap.add_argument("--levels", default=LEVELS_DIR,
                     help="directory of the source DRIVER/LEVELS/*.LEV files")
+    ap.add_argument("--bonus", default=None, metavar="CAR[:MODEL]",
+                    help="bonus car(s) to bake into the city's free slots, e.g. "
+                         "REDBUICK:2 (Beta Miami carries REDBUICK in model 2 by default)")
+    ap.add_argument("--no-bonus", action="store_true",
+                    help="bake without any bonus car, even Beta Miami's default")
     ap.add_argument("--city", default=None,
                     help="bake ONE Driver 1 city's own car models, in SLOT order - "
                          "what that city's .LCF describes (see SPOOFED_CITIES.md)")

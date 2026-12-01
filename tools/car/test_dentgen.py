@@ -131,5 +131,45 @@ class StockDamageTest(unittest.TestCase):
         self.assertEqual(blk[-1], 2)
 
 
+
+class StrictDentTest(unittest.TestCase):
+    """strict (the Driver 1 bake): flat-fill targets and the roof never shift."""
+
+    def _run(self, idx, verts, polys, strict):
+        words = [[0] + [0x7FFF] * 15]
+        orig_decode, orig_page = dentgen.decode_clean_models, dentgen.page_from_entry
+        dentgen.decode_clean_models = lambda body: {1: M(verts, polys)}
+        dentgen.page_from_entry = lambda data: (words, bytes(idx))
+        try:
+            body, _ = dentgen.build_dent_body(b"", {1: b"page"}, strict=strict)
+        finally:
+            dentgen.decode_clean_models = orig_decode
+            dentgen.page_from_entry = orig_page
+        off = struct.unpack_from("<13i", body, 8)[1]
+        return body[off + 720:off + 720 + len(polys)]
+
+    def test_flat_fill_target_is_not_art(self):
+        idx = bytearray(65536)
+        for v in range(16):
+            for u in range(128, 144):
+                idx[v * 256 + u] = 1            # one opaque index: a page's unused area
+        a = P(1, 0, (0, 1, 2), ((0, 0), (15, 0), (0, 15)))
+        verts = [(10, 100, -300), (20, 100, -300), (10, 110, -280)]
+        self.assertEqual(list(self._run(idx, verts, [a], False)), [0])
+        self.assertEqual(list(self._run(idx, verts, [a], True)), [2])
+
+    def test_real_art_target_still_shifts_and_roof_does_not(self):
+        idx = bytearray(65536)
+        for v in range(16):
+            for u in range(128, 144):
+                idx[v * 256 + u] = 1 + (u + v) % 5       # noisy: damage art
+        low = P(1, 0, (0, 1, 2), ((0, 0), (15, 0), (0, 15)))
+        roof = P(1, 0, (3, 4, 5), ((0, 0), (15, 0), (0, 15)))
+        verts = [(10, 100, -300), (20, 100, -300), (10, 110, -280),
+                 (10, 0, 0), (20, 0, 0), (10, 5, 10)]    # y 0..110: second tri is the top
+        got = self._run(idx, verts, [low, roof], True)
+        self.assertEqual(got[0], 0)
+        self.assertEqual(got[1], 2)
+
 if __name__ == "__main__":
     unittest.main()
