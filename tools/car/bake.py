@@ -864,7 +864,8 @@ def _used_palette_pairs(items, wheels=None):
     return used
 
 
-def build_pallet(page_list, levels_dir, remap, tex_remap, items=None, wheels=None):
+def build_pallet(page_list, levels_dir, remap, tex_remap, items=None, wheels=None,
+                 page_patch=None):
     """LUMP_PALLET for the pool, in the ENGINE's record shape.
 
     Driver 1's own LUMP_PALLET is a 44-byte record (three ints + an inline CLUT,
@@ -1042,6 +1043,44 @@ def build_pallet(page_list, levels_dir, remap, tex_remap, items=None, wheels=Non
 
         for line in body_notes:
             print("   palette: " + line)
+
+        # A body texture id's civ slot 0 is its page CLUT, and the lump's palette
+        # 0..N-1 go to slots 1..N. Driver 1's page CLUT for a body id is a near
+        # copy of its lump palette 0 that never matches it (a few entries off), and
+        # Driver 1 itself only ever draws the lump's colours - so the bank offered
+        # N+1 palettes where the original has N, and the first one was the stray.
+        # Make the page CLUT BE palette 0 (page_patch, applied to the page entry by
+        # build_file) and shift the lump down one, so the columns are exactly the
+        # source's. Ids with a single record, or with extras added above, are left.
+        if page_patch is not None:
+            by_key = {}
+
+            for record in emitted:
+                by_key.setdefault((record["tpageindex"], record["texnum"]), []).append(record)
+
+            drop = set()
+
+            for (page_set, tid), recs in by_key.items():
+                pals = sorted(r["palette"] for r in recs)
+
+                if len(recs) < 2 or pals[0] != 0 or len(set(pals)) != len(pals):
+                    continue
+
+                if any("paint" in r for r in recs):
+                    continue
+
+                zero = next(r for r in recs if r["palette"] == 0)
+                page_patch.setdefault(page_set, {})[tid] = bytes(zero["clut"])
+                drop.add(id(zero))
+
+                for r in recs:
+                    if r["palette"] > 0:
+                        r["palette"] -= 1
+
+            if drop:
+                emitted[:] = [r for r in emitted if id(r) not in drop]
+                print("   palette: %d body texture id(s) had a stray page-CLUT column; "
+                      "palette 0 now is the page CLUT" % len(drop))
 
     count = len(emitted)
 
@@ -1292,7 +1331,25 @@ def build_file(items, perms, specs, levels_dir, remap, tex_remap, wheels=None,
     tex = build_textureinfo(perms, specs)
     segs += struct.pack("<ii", LUMP_TEXTUREINFO, len(tex)) + tex
     segs += b"\x00" * ((4 - len(segs) % 4) % 4)
-    pal = build_pallet(perms + specs, levels_dir, remap, tex_remap, items, wheels)
+    page_patch = {}
+    pal = build_pallet(perms + specs, levels_dir, remap, tex_remap, items, wheels,
+                       page_patch)
+
+    for page_list in (perms, specs):
+        for i, (new_set, lvl, old, entry, size) in enumerate(page_list):
+            fix = page_patch.get(new_set) if lvl is not None else None
+
+            if not fix:
+                continue
+
+            entry = bytearray(entry)
+            npal = int.from_bytes(entry[:4], "little")
+
+            for tid, clut in fix.items():
+                if tid < npal:
+                    entry[4 + tid * 32:4 + tid * 32 + 32] = clut
+
+            page_list[i] = (new_set, lvl, old, bytes(entry), size)
     segs += struct.pack("<ii", LUMP_PALLET, len(pal)) + pal
     segs += b"\x00" * ((4 - len(segs) % 4) % 4)
 
