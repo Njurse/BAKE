@@ -9,12 +9,19 @@ original art, in Oklab x100 (1 ~ a just-visible step):
     cop     the Miami cop pages, palette 0, via rect_rows + prequantize
     player  a few 16-bit player-car pages, via _keep_clear
 
-Columns: px = per texel vs the original; blur = both 2x2 box-blurred;
-view = output vs the original seen through a [1 2 1] tent (what the PC
-game's bilinear filter shows), mean / p95 / % of texels over 5.
+Columns: px = per texel vs the original; blur = both blurred with a
+gaussian of sigma 1 texel first, so a dither counts as the colour it
+averages to; view = output vs the original seen through a [1 2 1] tent
+(what the PC game's bilinear filter shows), mean / p95 / % of texels over 5.
+
+px and blur are the gate. view is reported only: it scores an exact copy of
+the original at about 5.8 on the civ pages, so it rewards blurring the art.
 
     python evalciv.py                       # table to stdout
     python evalciv.py --out DIR --tag base  # + DIR/<tag>_<level>_<kind>_p<page>_paint<k>.png
+    python evalciv.py --json base.json      # keep the rows
+    python evalciv.py --gate base.json      # exit 1 if px or blur got worse on any page,
+                                            # a row went over 16 colours or lost 1:1
 """
 
 import argparse
@@ -62,17 +69,24 @@ def tent(a):
     return (h[:-2] + 2 * h[1:-1] + h[2:]) / 4
 
 
+_G1 = np.exp(-np.arange(-3, 4) ** 2 / 2.0)
+_G1 /= _G1.sum()
+
+
+def gauss1(a):
+    """(h, w, 3) blurred with a separable gaussian, sigma 1 texel, edges held."""
+    p = np.pad(a, ((3, 3), (3, 3), (0, 0)), mode="edge")
+    h = sum(g * p[:, i:i + a.shape[1]] for i, g in enumerate(_G1))
+    return sum(g * h[i:i + a.shape[0]] for i, g in enumerate(_G1))
+
+
 def score(orig, quant, mask):
     """(px, blur, view mean, view p95, view % > 5) over the masked texels."""
     a = np.array(orig.convert("RGB"), float)
     b = np.array(quant.convert("RGB"), float)
     la, lb = oklab(a), oklab(b)
     px = np.sqrt(((la - lb) ** 2).sum(-1))[mask].mean()
-
-    def b2(x):
-        return (x[:-1:2, :-1:2] + x[1::2, :-1:2] + x[:-1:2, 1::2] + x[1::2, 1::2]) / 4
-    m2 = mask[:-1:2, :-1:2] & mask[1::2, 1::2]
-    blur = np.sqrt(((oklab(b2(a)) - oklab(b2(b))) ** 2).sum(-1))[m2].mean()
+    blur = np.sqrt(((oklab(gauss1(a)) - oklab(gauss1(b))) ** 2).sum(-1))[mask].mean()
     v = np.sqrt(((tent(la) - lb) ** 2).sum(-1))[mask]
     return px, blur, v.mean(), np.percentile(v, 95), (v > 5).mean() * 100
 
@@ -151,8 +165,31 @@ def run(levels_dir, out=None, tag="run", only=None):
     return rows
 
 
+GATE_TOL = 0.02     # px / blur may move this much (k-means seeds, rounding)
+
+
+def gate(rows, base):
+    """Problems against a --json run: px or blur worse than GATE_TOL, a row over
+    16 colours, or paints that were 1:1 and are not. view never gates."""
+    old = {(r["level"], r["kind"], r["page"]): r for r in base}
+    bad = []
+    for r in rows:
+        name = "%s %s %d" % (r["level"], r["kind"], r["page"])
+        o = old.get((r["level"], r["kind"], r["page"]))
+        if r["max_cols"] > 16:
+            bad.append("%s: a row has %d colours" % (name, r["max_cols"]))
+        if o is None:
+            continue
+        for col in ("px", "blur"):
+            if r[col] > o[col] + GATE_TOL:
+                bad.append("%s: %s %.2f -> %.2f" % (name, col, o[col], r[col]))
+        if o["consistent"] and not r["consistent"]:
+            bad.append("%s: paints no longer 1:1" % name)
+    return bad
+
+
 def table(rows, tag=""):
-    lines = ["| %s level | kind | page | rects/rows | px | blur | view | view p95 | view >5 | cols<=16 | 1:1 paints |" % tag,
+    lines = ["| %s level | kind | page | rects/rows | px | blur s1 | view | view p95 | view >5 | cols<=16 | 1:1 paints |" % tag,
              "|---|---|---|---|---|---|---|---|---|---|---|"]
     for r in rows:
         lines.append("| %s | %s | %d | %d/%d | %.2f | %.2f | %.2f | %.2f | %.1f%% | %s | %s |" % (
@@ -170,11 +207,16 @@ def main(argv=None):
     ap.add_argument("--tag", default="run")
     ap.add_argument("--json", help="also write the rows as JSON")
     ap.add_argument("--only", help="comma list of civ,cop,player")
+    ap.add_argument("--gate", help="a --json run to hold px and blur against")
     args = ap.parse_args(argv)
     rows = run(args.levels, args.out, args.tag, args.only and args.only.split(","))
     print(table(rows, args.tag))
     if args.json:
         json.dump(rows, open(args.json, "w"), indent=1)
+    if args.gate:
+        bad = gate(rows, json.load(open(args.gate)))
+        print("gate: " + ("ok" if not bad else "FAIL\n  " + "\n  ".join(bad)))
+        return 1 if bad else 0
     return 0
 
 
