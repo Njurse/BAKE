@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Branches: `main`, `0.14` and `exportd2-driver1` are one line again
+
+- `main` and `0.14` now point at the same commit as `exportd2-driver1` (the 0.14.2 bake: Driver 1 wheel arches, PC traffic / Newcastle colour reduction, UV-cover paint rows, taxi yellow, and the `pc-civ-colour` scoring work). Core pins this tip.
+- Once JERICHO 0.14.2 is cut, the stale feature branches (`bake/*`, `grokreq/*`, `feature/*`, `experiment/*`, `exportd2-driver1`, `cop-lightbar`, `GETRDUN-JERICHO`, `betamiami`, `bake-auto-deps-pin`) can be deleted and new work starts fresh from `main`.
 ### `rebuild_damaged.py`: a damaged OBJ must match its clean OBJ vertex for vertex
 
 - The bake writes a damaged model as vertices only and reuses the CLEAN polygon table, so the damaged OBJ needs the same vertices in the same order. When the clean OBJ is edited afterwards (a light bar, a fixed panel) and the damaged one is not, every vertex after the first difference is dented toward its neighbour's position and the dent table names vertices the damaged mesh does not have. `checks.ok` stays true: the bake does not compare the counts.
