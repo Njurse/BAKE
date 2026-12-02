@@ -40,10 +40,13 @@ import pc_colour               # noqa: E402
 
 ROWS = 27            # CLUT rows (texture ids) per page the engine copes with
 COUNT_POWER = 0.8    # texel counts are softened so lamps and trim keep entries
-LOWPASS = 2          # box passes over noisy texels (0 = keep the original dither)
+LOWPASS = 0          # box passes over noisy texels (0 = keep the original dither)
 LOWPASS_T = 40.0     # mean Lab distance (all paints) that marks a texel as noise
+RING = 0             # uncovered texels this close to a poly take the neighbour's colour (edge sampling)
 BODY_SPLIT = False   # see the module docstring
 BODY_AB = 25.0       # hue spread (Lab a,b) over paints 0-3 that marks a body index
+DITHER = 0.0         # 0 = off; 1 = full ordered dither between the two nearest entries
+DITHER_MAX = 30.0    # only dither between entries this close (Lab, per paint)
 BODY_MIN = 3         # fewest entries either side of a body split
 GROUP_ITERS = 8      # k-means steps when scoring a merge
 FINAL_ITERS = 25
@@ -169,8 +172,11 @@ def group_components(comps, feat, rows=ROWS, k=16):
     return [groups[g] for g in sorted(groups)]
 
 
-def _quantise(Xt, body, k=16):
-    """(entries (k, V*3), entry index per texel) for the texels' joint features."""
+def _quantise(Xt, body, k=16, xy=None):
+    """(entries (k, V*3), entry index per texel) for the texels' joint features.
+    `xy` (n, 2) page texels: with DITHER > 0 a texel between its two nearest entries
+    takes the second on an ordered-dither (Bayer 4x4) threshold, so a smooth
+    gradient is not posterised into contour blotches."""
     u, inv, cnt = _uniq(Xt, 1.0)
     w = cnt ** COUNT_POWER
     isb = None
@@ -180,6 +186,8 @@ def _quantise(Xt, body, k=16):
         isb = bsum * 2 > cnt
     if isb is None or isb.all() or not isb.any():
         cent, _e = kmeans(u, w, k)
+        if DITHER and xy is not None and len(cent) > 1:
+            return cent, _dither(Xt, cent, xy)
         a = ((u[:, None] - cent[None]) ** 2).sum(-1).argmin(1)
         return cent, a[inv]
     best = None
@@ -194,6 +202,26 @@ def _quantise(Xt, body, k=16):
     a[isb] = ((u[isb][:, None] - cb[None]) ** 2).sum(-1).argmin(1)
     a[~isb] = kb + ((u[~isb][:, None] - cn[None]) ** 2).sum(-1).argmin(1)
     return cent, a[inv]
+
+
+BAYER4 = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]]) / 16.0
+
+
+def _dither(X, cent, xy):
+    """entry per texel: nearest, or the 2nd nearest on a Bayer threshold when the
+    two are close in colour (DITHER_MAX Lab units over all paints)."""
+    d = np.sqrt(((X[:, None] - cent[None]) ** 2).sum(-1))
+    order = np.argsort(d, axis=1)
+    i1, i2 = order[:, 0], order[:, 1]
+    r = np.arange(len(X))
+    d1, d2 = d[r, i1], d[r, i2]
+    gap = np.sqrt(((cent[i1] - cent[i2]) ** 2).sum(-1))
+    # projection of the texel on the segment between the two entries (0 = first)
+    seg = cent[i2] - cent[i1]
+    t = np.clip(((X - cent[i1]) * seg).sum(-1) / np.maximum((seg ** 2).sum(-1), 1e-9), 0, 1)
+    thr = BAYER4[xy[:, 1] % 4, xy[:, 0] % 4]
+    use2 = (t * DITHER > thr) & (gap < DITHER_MAX * np.sqrt(X.shape[1] / 3.0))
+    return np.where(use2, i2, i1)
 
 
 def _entries_rgb(cent, V):
@@ -262,7 +290,8 @@ def plan_page(polys, blob, off, pals, variants, rows=ROWS):
     covered = np.zeros(65536, bool)
     for g in groups:
         tx = np.concatenate([comps[i] for i in g])
-        cent, a = _quantise(feat[tx], None if body is None else body[tx])
+        cent, a = _quantise(feat[tx], None if body is None else body[tx],
+                            xy=np.stack([tx % 256, tx // 256], 1))
         ent = _entries_rgb(cent, V)
         rep[tx] = ent[a]
         covered[tx] = True
@@ -272,6 +301,18 @@ def plan_page(polys, blob, off, pals, variants, rows=ROWS):
     else:
         back = np.stack([snap(P[v][idx[0, 0]]) for v in range(V)])
     rep[~covered] = back
+    for _ in range(RING):
+        cv = covered.reshape(256, 256)
+        r3 = rep.reshape(256, 256, V, 3)
+        ring = np.zeros((256, 256), bool)
+        src = np.zeros((256, 256, V, 3))
+        for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+            sh = np.roll(np.roll(cv, dy, 0), dx, 1)
+            take = sh & ~cv & ~ring
+            if take.any():
+                src[take] = np.roll(np.roll(r3, dy, 0), dx, 1)[take]
+                ring |= take
+        r3[ring] = src[ring]
     comp_of = {}
     for gi, g in enumerate(groups):
         for ci in g:
