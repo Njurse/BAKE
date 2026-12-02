@@ -34,6 +34,9 @@ import cosmetics1                 # noqa: E402
 import wheelgeom                  # noqa: E402
 import exportd2                   # noqa: E402
 import pc_colour                  # noqa: E402
+import pc_paint                   # noqa: E402
+
+PAGE_PLANS = {}                   # (civ|cop, page) -> pc_paint.plan_page result
 
 SHARED_IDS = {}                   # shared page file -> (rects, ids)
 COLOUR = pc_colour.DEFAULT        # tune the colour reduction in pc_colour.Config
@@ -320,6 +323,14 @@ def prequantize(img, rects, ids):
 
 def make_idfn(page_rects, page):
     """Face -> texture id from the rect holding the face's UV centre."""
+    if page_rects[0] == "polys":
+        gid = page_rects[1]
+
+        def poly_idfn(f):
+            if f.texture != page or not f.uv:
+                return 0
+            return gid.get(tuple((int(u), int(v)) for u, v in f.uv), 0)
+        return poly_idfn
     rects, ids = page_rects
 
     def idfn(f):
@@ -636,6 +647,16 @@ def build_assets(lev, d3d, models, assets_dir, palettes):
     texnames = pclev.texture_names(lev.blob, to, ts)
     shared = os.path.join(assets_dir, "_shared")
     info = {}
+    PAGE_PLANS.clear()
+    polys_by = {}              # (civ|cop, page) -> every face poly's UVs on that page
+    for m in models:
+        kind = "cop" if m.name.startswith("COPCAR") else (
+            "civ" if m.name.startswith("CIVCAR") else None)
+        if kind:
+            for f in lev.effective(m)[2]:
+                if f.kind in PAGE_KINDS and f.texture and f.uv and len(f.uv) >= 3:
+                    polys_by.setdefault((kind, f.texture), set()).add(
+                        tuple((int(u), int(v)) for u, v in f.uv))
     for m in models:
         verts, norms, faces, _t = lev.effective(m)
         pages = sorted(set(f.texture for f in faces
@@ -649,39 +670,36 @@ def build_assets(lev, d3d, models, assets_dir, palettes):
         for p in pages:
             off, is8 = offsets[p]
             names = []
-            if is8:
+            if is8 and (civ or cop):
+                # civ / cop pages: rows planned on the faces' UV cover (pc_paint)
                 os.makedirs(shared, exist_ok=True)
-                if cop:
-                    # the cop is black and white: palette 0 on all its pages
-                    variants = [0]
-                else:
-                    variants = palettes if civ else [palettes[0]]
+                kind = "cop" if cop else "civ"
+                variants = [0] if cop else palettes
                 pre = "cop_" if cop else ""
-                for k, pi in enumerate(variants):
+                if (kind, p) not in PAGE_PLANS:
+                    PAGE_PLANS[(kind, p)] = pc_paint.plan_page(
+                        polys_by[(kind, p)], lev.blob, off, pals, variants)
+                imgs, gid, _rep = PAGE_PLANS[(kind, p)]
+                for k, im in enumerate(imgs):
                     fn = pre + (("page%d.png" % p) if k == 0 else
                                 ("paint%d_page%d.png" % (k, p)))
+                    _opaque(im).save(os.path.join(shared, fn))
+                    names.append(fn)
+                SHARED_IDS[names[0]] = ("polys", gid)
+                files[p] = (shared, names)
+                continue
+            if is8:
+                os.makedirs(shared, exist_ok=True)
+                variants = [palettes[0]]
+                for k, pi in enumerate(variants):
+                    fn = ("page%d.png" % p) if k == 0 else ("paint%d_page%d.png" % (k, p))
                     path = os.path.join(shared, fn)
                     if os.path.exists(path) and k == 0 and fn not in SHARED_IDS:
-                        # a re-run: the page is already written, but its row ids
-                        # are still needed to place the faces
                         img = _opaque(pcx.decode8(lev.blob, off, pals[pi % 30]))
                         SHARED_IDS[fn] = rect_rows(texnames, p, img)
-                    if civ and not cop and len(variants) > 1:
-                        if (p, "k") not in CIV_IMGS:
-                            base = _opaque(pcx.decode8(lev.blob, off, pals[variants[0] % 30]))
-                            rr = rect_rows(texnames, p, base, rows=CIV_ROWS, protect=CIV_PROTECT)
-                            CIV_IMGS[(p, "k")] = (rr, civ_variant_images(
-                                lev.blob, off, pals, variants, rr[0], rr[1]))
-                        rr, imgs = CIV_IMGS[(p, "k")]
-                        SHARED_IDS[fn] = rr
-                        imgs[k].save(path)
-                        names.append(fn)
-                        continue
                     if not os.path.exists(path):
                         img = _opaque(pcx.decode8(lev.blob, off, pals[pi % 30]))
                         if k == 0:
-                            # the base page is reduced; paint variants stay
-                            # full colour (the bake takes their colours per index)
                             rects, rid = rect_rows(texnames, p, img)
                             SHARED_IDS[fn] = (rects, rid)
                             img = prequantize(img, rects, rid)
