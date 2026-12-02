@@ -78,3 +78,13 @@ def test_soften_keeps_coherent_patches_and_key():
     assert d[10:12, 10:12].max() < 1e-6                        # lamp centre untouched
     assert d[0, 0] == 0                                        # key untouched
     assert np.median(d[16:, 16:]) > 5                          # noise smoothed
+
+
+def test_refine_lowers_mean_paint_distance():
+    rng = np.random.RandomState(6)
+    X = np.concatenate([rng.normal(0, 2, (200, 6)), rng.normal(40, 2, (6, 6))])  # bulk + far lamp
+    w = np.ones(len(X))
+    cent = np.array([X.mean(0), X[:200].mean(0) + 15])
+    before = pc_colour._paint_dist(X, cent, 2).min(1).mean()
+    after = pc_colour._paint_dist(X, pc_colour._refine_paints(X, w, cent, 2, 10), 2).min(1).mean()
+    assert after < before

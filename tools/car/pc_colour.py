@@ -362,7 +362,34 @@ def soften_paints(images, keep=None, t0=10.0, t1=40.0):
     return (1 - wgt[..., None]) * f + wgt[..., None] * t
 
 
-def quantize_paints(images, rects, ids, cfg=DEFAULT, key=None, target=None, tries=3):
+def _paint_dist(X, C, n):
+    """(N, k) distance from each joint colour in X to each entry in C, summed
+    paint by paint (Oklab, one 3-vector per paint): what evalciv's px averages."""
+    d = (X[:, None, :] - C[None]) ** 2
+    return np.sqrt(d.reshape(len(X), len(C), n, 3).sum(-1)).sum(-1)
+
+
+def _refine_paints(X, w, cent, n, iters):
+    """Weiszfeld steps on the k-means entries: each entry moves, paint by
+    paint, towards the weighted geometric median of the colours it serves.
+    k-means minimises squared error, which lets a few far texels (lamps,
+    speckle) drag an entry off the bulk; px is a mean distance, and this
+    minimises that."""
+    cent = cent.copy()
+    for _ in range(iters):
+        lab = _paint_dist(X, cent, n).argmin(1)
+        for j in range(len(cent)):
+            m = lab == j
+            if not m.any():
+                continue
+            pts, c = X[m].reshape(-1, n, 3), cent[j].reshape(n, 3)
+            a = w[m, None] / np.maximum(np.sqrt(((pts - c) ** 2).sum(-1)), 0.5)
+            cent[j] = ((pts * a[..., None]).sum(0) / a.sum(0)[:, None]).ravel()
+    return cent
+
+
+def quantize_paints(images, rects, ids, cfg=DEFAULT, key=None, target=None, tries=3,
+                    refine=10):
     """Every paint of a shared page reduced with ONE index map.
 
     `images` holds one picture per paint (same texels, another palette). The
@@ -378,6 +405,8 @@ def quantize_paints(images, rects, ids, cfg=DEFAULT, key=None, target=None, trie
     every paint (CLUT 0x0000) and take one entry of their row.
     `target`: optional (h, w, paints*3) Oklab picture to fit instead of the
     images (a denoised page).
+    `refine`: Weiszfeld steps after k-means (_refine_paints); texels then go
+    to the entry nearest by summed per-paint distance.
     """
     arr = np.stack([np.array(i.convert("RGB")) for i in images])     # n,h,w,3
     n = len(images)
@@ -405,10 +434,11 @@ def quantize_paints(images, rects, ids, cfg=DEFAULT, key=None, target=None, trie
         else:
             cent = min((_kmeans(uq, cnt.astype(float), k, cfg.iters, cfg.seed + t)
                         for t in range(tries)), key=lambda ce: ce[1])[0]
+            cent = _refine_paints(uq, cnt.astype(float), cent, n, refine)
         rgb = np.clip(np.round(oklab_to_rgb(cent.reshape(-1, n, 3)) / 8.0) * 8, 8, 248)
         rgb = rgb[np.sort(np.unique(rgb[:, 0], axis=0, return_index=True)[1])]
         pf = oklab(rgb).reshape(len(rgb), n * 3)
-        pick = ((uq[:, None, :] - pf[None]) ** 2).sum(-1).argmin(1)[inv.ravel()]
+        pick = _paint_dist(uq, pf, n).argmin(1)[inv.ravel()]
         out[:, live] = rgb[pick].transpose(1, 0, 2).astype(np.uint8)
     return [Image.fromarray(o) for o in out]
 
