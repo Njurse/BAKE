@@ -592,23 +592,34 @@ def civ_variant_images(blob, off, pals, variants, rects, rid):
             for k in range(len(variants))]
 
 
-def _punch_clear(img, raw, rects):
-    """`img` (the reduced page) with the PC art's transparent texels restored.
+OPAQUE_FLOOR = 48                 # darkest opaque channel value on a page with cut-outs
 
-    The PC game draws exact black (0,0,0) as transparent: the semicircle cut
-    out of each side panel for the wheel, the gaps in the underside. `_opaque`
-    keeps real black from punching holes through the colour reduction, so the
-    transparency is re-applied here, inside the named texture rects only (the
-    black between them is unused page). Exact (0,0,0) at tolerance 0 is what
-    the bake already sends to 0x0000, so no key has to be declared."""
+
+def _keep_clear(raw, full, rects, rid):
+    """The reduced page, with the PC art's transparent texels kept transparent.
+
+    The PC game colour-keys exact black (0,0,0): the semicircle cut out of each
+    side panel for the wheel, the gaps in the underside. `_opaque` stops real
+    black punching holes through the colour reduction, which also threw those
+    cut-outs away. They are put back here as exact (0,0,0), inside the named
+    texture rects only (the black between them is unused page). A page that
+    declares no key bakes (0,0,0) to CLUT 0x0000, the engine's transparent
+    texel, and nothing else lands there. The black takes one entry of a CLUT
+    row, so a page that has cut-outs is reduced to 15 colours a row, not 16."""
+    import dataclasses
     import numpy as np
     from PIL import Image
-    a = np.array(img.convert("RGB"))
     clear = (np.array(raw.convert("RGB")) == 0).all(-1)
     inside = np.zeros(clear.shape, bool)
     for x, y, w, h in rects:
         inside[y:y + h, x:x + w] = True
-    a[clear & inside] = (0, 0, 0)
+    clear &= inside
+    if not clear.any():
+        return prequantize(full, rects, rid)
+    cfg = dataclasses.replace(COLOUR, colours=COLOUR.colours - 1)
+    a = np.array(pc_colour.quantize_page(full, rects, rid, cfg).convert("RGB"))
+    a = np.maximum(a, OPAQUE_FLOOR)     # keep every opaque shade clear of black
+    a[clear] = (0, 0, 0)
     return Image.fromarray(a)
 
 
@@ -683,11 +694,8 @@ def build_assets(lev, d3d, models, assets_dir, palettes):
                 full = _opaque(raw)
                 full.save(os.path.join(d, "full_" + fn))      # untouched art
                 rects, rid = rect_rows(texnames, p, full)
-                # the PC game colour-keys exact black (the wheel arches, the
-                # gaps in the underside): put those texels back after the
-                # reduction so the bake sends them to CLUT 0x0000
-                _punch_clear(prequantize(full, rects, rid), raw, rects).save(
-                    os.path.join(d, fn))
+                reduced = _keep_clear(raw, full, rects, rid)
+                reduced.save(os.path.join(d, fn))
                 files[p] = (d, [fn])
                 idfns16[p] = make_idfn((rects, rid), p)
         setmap = {p: i + 1 for i, p in enumerate(pages)}
