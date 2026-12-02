@@ -159,3 +159,65 @@ evalciv: identical to step a, and the civ PNGs are byte-identical (checked Miami
 9/10), so no screenshot. On a palette set where some index does agree across paints, that index
 now joins the joint k-means instead of getting a reserved slot. That is a behaviour change, but
 only for inputs this bank never sees.
+## f. Soft tent denoise as the joint target; `CIV_JOINT` on
+
+New `pc_colour.soften_paints(images, keep, t0, t1)` builds the Oklab target `quantize_paints`
+fits. A texel's noise is its mean joint distance to its 8 neighbours:
+
+- noise at or below `t0` (10): the texel is kept as drawn;
+- noise at or above `t1` (40): it becomes its [1 2 1] tent;
+- in between, the two blend.
+
+Coherent detail (a lamp, a badge, a trim line) is a patch of like texels, so it scores low and
+is kept. Key texels are never touched. `pc_bank.CIV_DENOISE = (10.0, 40.0)`; setting it to
+`None` fits the raw page as in step d.
+
+Candidates I measured on the four civ pages (px / blur / view, Miami 64):
+
+| target | Miami 64 | worst page vs a |
+|---|---|---|
+| a baseline | 7.33 / 4.96 / 5.28 | - |
+| raw (step d) | 3.73 / 2.56 / 6.11 | view worse everywhere |
+| old lowpass (noise > 40 Lab, 2 box passes) | 7.48 / 4.61 / 4.17 | px worse on Miami 64, NC 9 |
+| tent everywhere | 6.98 / 3.97 / 3.32 | px NC 9 7.21 vs 7.22 (no margin) |
+| tent, keeping texels saturated in all paints | same as tent | the grey paint (palette 14) makes almost nothing count as saturated |
+| **soft tent 10-40 (chosen)** | **6.52 / 3.83 / 3.60** | better in every column on every page |
+| soft tent 20-60 | 5.66 / 3.42 / 3.99 | better everywhere, less smoothing |
+
+Chosen run, all pages (cop and player pages do not use this path and are unchanged from step a):
+
+| f level | kind | page | rects/rows | px | blur | view | view p95 | view >5 | cols<=16 | 1:1 paints |
+|---|---|---|---|---|---|---|---|---|---|---|
+| miami | civ | 64 | 27/27 | 6.52 | 3.83 | 3.60 | 9.90 | 24.1% | yes | yes |
+| miami | civ | 65 | 24/24 | 8.07 | 4.27 | 3.83 | 9.93 | 27.2% | yes | yes |
+| miami | cop | 29 | 21/12 | 1.77 | 0.77 | 3.97 | 14.00 | 23.6% | yes | yes |
+| miami | cop | 64 | 27/12 | 1.87 | 0.72 | 5.07 | 19.47 | 26.0% | yes | yes |
+| miami | cop | 65 | 24/12 | 2.04 | 0.95 | 6.21 | 22.77 | 36.2% | yes | yes |
+| miami | player | 66 | 15/12 | 4.47 | 3.20 | 5.24 | 13.69 | 38.2% | yes | yes |
+| miami | player | 134 | 14/12 | 5.70 | 4.59 | 6.27 | 17.12 | 42.7% | yes | yes |
+| nc | civ | 9 | 25/25 | 6.61 | 3.74 | 3.52 | 10.14 | 24.4% | yes | yes |
+| nc | civ | 10 | 20/20 | 7.61 | 4.18 | 3.81 | 9.86 | 26.8% | yes | yes |
+| nc | player | 8 | 15/12 | 4.14 | 2.89 | 4.75 | 13.15 | 32.7% | yes | yes |
+| nc | player | 27 | 14/12 | 5.42 | 4.13 | 6.23 | 16.76 | 44.6% | yes | yes |
+
+Gate: every civ page improves in every column against step a. Miami 64 px 7.33 to 6.52, blur
+4.96 to 3.83, view 5.28 to 3.60, texels over 5 38% to 24%. NC 10 view 6.07 to 3.81. Newcastle
+1:1 goes from NO to yes, and no cop or player page regresses. So `CIV_JOINT` is now **on** by
+default.
+
+New test in `test_pc_colour_paints.py`: a lamp patch and the key are left alone, and the noise
+around them is smoothed.
+
+Screenshots (original | a baseline | f):
+
+- `tmp\colorcomp\out\steps\step_f_joint_softtent_default_on_miami_civ_p64.png`
+- `tmp\colorcomp\out\steps\step_f_joint_softtent_default_on_nc_civ_p9.png`
+- `tmp\colorcomp\out\steps\step_f_lamp_strip_orig_a_tent_soft.png`: the Miami 64 lamp strip,
+  original | a | tent | soft tent. The baseline turns two of the red lamps dark; tent and soft
+  tent keep all of them, and soft tent is the crisper of the two.
+- `tmp\colorcomp\out\steps\step_f_nc_p9_lamp_crops_orig_a_f.png`
+
+No black crush and no garbage. Known limit: on Newcastle 9, yellow and red detail that exists only
+as scattered dither speckles (not a solid patch) averages to tan, as it did in the baseline.
+
+Speed: about 4 s per civ page (was 3 s).

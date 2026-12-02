@@ -63,3 +63,18 @@ def test_row_that_already_fits_is_kept_exactly():
     imgs = [Image.fromarray(a), Image.fromarray(a[..., ::-1].copy())]
     out = pc_colour.quantize_paints(imgs, [(0, 0, 8, 8)], [0])
     assert all((np.array(o) == np.array(i)).all() for o, i in zip(out, imgs))
+
+
+def test_soften_keeps_coherent_patches_and_key():
+    rng = np.random.RandomState(4)
+    a = rng.randint(20, 235, (24, 24, 3)).astype(np.uint8)     # dither noise
+    a[8:14, 8:14] = (200, 30, 30)                              # a lamp
+    imgs = [Image.fromarray(a), Image.fromarray(a[..., ::-1].copy())]
+    key = np.zeros((24, 24), bool)
+    key[0, 0] = True
+    raw = pc_colour.oklab(np.stack([np.array(i) for i in imgs])).transpose(1, 2, 0, 3).reshape(24, 24, -1)
+    t = pc_colour.soften_paints(imgs, keep=key)
+    d = np.sqrt(((t - raw) ** 2).sum(-1))
+    assert d[10:12, 10:12].max() < 1e-6                        # lamp centre untouched
+    assert d[0, 0] == 0                                        # key untouched
+    assert np.median(d[16:, 16:]) > 5                          # noise smoothed

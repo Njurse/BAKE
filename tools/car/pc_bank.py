@@ -393,8 +393,9 @@ def _kmeans(X, k, seeds):
     return cent
 
 
-CIV_JOINT = False  # civ paints: joint Oklab k-means (pc_colour.quantize_paints);
+CIV_JOINT = True   # civ paints: joint Oklab k-means (pc_colour.quantize_paints);
                    # False = the old index-snapping reduction below
+CIV_DENOISE = (10.0, 40.0)  # soften_paints noise ramp (Oklab x100); None = fit the raw page
 
 
 def civ_variant_images(blob, off, pals, variants, rects, rid):
@@ -404,8 +405,11 @@ def civ_variant_images(blob, off, pals, variants, rects, rid):
         # the declared key ("transparent": "000000") is a texel black in EVERY
         # paint; black in only some paints is a real dark colour
         key = np.all([(np.array(r) == 0).all(-1) for r in raws], 0)
-        return pc_colour.quantize_paints([_opaque(r) for r in raws], rects, rid,
-                                         COLOUR, key=key)
+        imgs = [_opaque(r) for r in raws]
+        target = (pc_colour.soften_paints(imgs, key, *CIV_DENOISE)
+                  if CIV_DENOISE else None)
+        return pc_colour.quantize_paints(imgs, rects, rid, COLOUR, key=key,
+                                         target=target)
     return _civ_variant_images_indexed(blob, off, pals, variants, rects, rid)
 
 

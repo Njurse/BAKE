@@ -337,6 +337,31 @@ def oklab_to_rgb(lab):
     return np.clip(c * 255.0, 0, 255)
 
 
+def soften_paints(images, keep=None, t0=10.0, t1=40.0):
+    """Oklab target for quantize_paints with the index-dither noise taken out.
+
+    The PC civ pages are 8-bit and heavily dithered (glass, grilles); the PC
+    game showed them bilinear-filtered, so they read smooth. A texel's noise
+    is its mean joint distance to its 8 neighbours: at or below `t0` it is
+    kept as drawn, at or above `t1` it becomes its [1 2 1] tent, in between
+    it blends. Coherent detail - a lamp, a badge, a trim line - is a patch of
+    like texels, so it scores low and survives; `keep` texels (the
+    transparent key) are never touched.
+    """
+    arr = np.stack([np.array(i.convert("RGB")) for i in images])
+    f = oklab(arr).transpose(1, 2, 0, 3).reshape(arr.shape[1], arr.shape[2], -1)
+    p = np.pad(f, ((1, 1), (1, 1), (0, 0)), mode="edge")
+    h, w = f.shape[:2]
+    nbs = [p[dy:dy + h, dx:dx + w] for dy in range(3) for dx in range(3)]
+    noise = sum(np.sqrt(((f - q) ** 2).sum(-1)) for q in nbs) / 8
+    t = (p[:, :-2] + 2 * p[:, 1:-1] + p[:, 2:]) / 4
+    t = (t[:-2] + 2 * t[1:-1] + t[2:]) / 4
+    wgt = np.clip((noise - t0) / (t1 - t0), 0, 1)
+    if keep is not None:
+        wgt[keep] = 0
+    return (1 - wgt[..., None]) * f + wgt[..., None] * t
+
+
 def quantize_paints(images, rects, ids, cfg=DEFAULT, key=None, target=None, tries=3):
     """Every paint of a shared page reduced with ONE index map.
 
