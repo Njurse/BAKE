@@ -50,6 +50,7 @@ PAGE_KINDS = ("GT3", "GT4", "FT3", "FT4")
 # palettes that read as distinct car colours on the civ pages (the others in
 # the .d3d are tints for the cop / taxi / trucks sharing the page)
 CIV_PALETTES = [4, 6, 8, 10, 2, 14]
+TAXI_MODEL = "CIVCAR7CLEAN"   # carries the TAXION/TAXIOFF sign quads; kept to paint 0 (yellow)
 CIV_PAGES = (64, 65)
 
 # the fast bonus cars: 17 = the red Ferrari, 18 = the blue Thunderbird
@@ -770,14 +771,20 @@ def write_bank(out_dir, name, models, info, ctx, assets_dir):
         textures, setmap = {}, {}
         for p in i["pages"]:
             folder, names = i["files"][p]
-            key = (folder, tuple(names))
             is_shared = os.path.basename(folder) == "_shared"
+            taxi = (mname == TAXI_MODEL and is_shared and not names[0].startswith("cop"))
+            srcnames = names
+            if taxi:
+                # the taxi is always yellow: its own copy of the page pair with no
+                # paint variants, so the engine sees one colour and never rolls one
+                names = ["taxi_" + names[0]]
+            key = (folder, tuple(names))
             if key not in set_of:
                 set_of[key] = next_set
                 next_set += 1
                 dst = shared if is_shared else cdir
-                for fn in names:
-                    shutil.copy(os.path.join(folder, fn), os.path.join(dst, fn))
+                for fn, src in zip(names, srcnames):
+                    shutil.copy(os.path.join(folder, src), os.path.join(dst, fn))
             sid = set_of[key]
             setmap[p] = sid
             rel = "../../shared/textures/" if is_shared else ""

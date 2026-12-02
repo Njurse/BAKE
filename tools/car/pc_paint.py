@@ -40,7 +40,7 @@ import pc_colour               # noqa: E402
 
 ROWS = 27            # CLUT rows (texture ids) per page the engine copes with
 COUNT_POWER = 0.8    # texel counts are softened so lamps and trim keep entries
-LOWPASS = 0          # box passes over noisy texels (0 = keep the original dither)
+LOWPASS = 1          # box passes over noisy texels (0 = keep the original dither)
 LOWPASS_T = 40.0     # mean Lab distance (all paints) that marks a texel as noise
 RING = 0             # uncovered texels this close to a poly take the neighbour's colour (edge sampling)
 BODY_SPLIT = False   # see the module docstring
@@ -244,23 +244,45 @@ def _entries_rgb(cent, V):
 
 
 # ----------------------------------------------------------------------- pages
-def features(blob, off, pals, variants):
-    """(indices (256,256), per-paint RGB table (V,256,3), Lab features (256,256,V*3)),
-    the noisy texels box-filtered as the PC game's bilinear sampling would."""
+def features(blob, off, pals, variants, label=None):
+    """(indices (256,256), per-paint RGB table (V,256,3), Lab features (256,256,V*3)).
+    With LOWPASS > 0 the noisy texels are box-filtered as the PC game's bilinear
+    sampling would (nearest sampling shows the page's dither as speckle). `label`
+    (256,256) holds each texel's component (-1 = uncovered): a texel is averaged
+    only with neighbours of its own component, so panels do not bleed into each
+    other."""
     idx = np.frombuffer(bytes(blob[off:off + 65536]), np.uint8).reshape(256, 256).copy()
     P = np.array([[pals[v % 30][i] for i in range(256)] for v in variants], float)
     L = lab(P)
     Ft = L.transpose(1, 0, 2).reshape(256, -1)[idx]
     if LOWPASS:
+        lab_ = np.full((256, 256), -1) if label is None else label
+        lp = np.pad(lab_, 1, mode="constant", constant_values=-2)
+        same = [(lp[dy:dy + 256, dx:dx + 256] == lab_) & (lab_ >= 0)
+                for dy in range(3) for dx in range(3)]
+
+        def box(F):
+            pad = np.pad(F, ((1, 1), (1, 1), (0, 0)), mode="edge")
+            num = np.zeros_like(F)
+            den = np.zeros((256, 256, 1))
+            for i, (dy, dx) in enumerate((y, x) for y in range(3) for x in range(3)):
+                m = same[i][..., None]
+                num += np.where(m, pad[dy:dy + 256, dx:dx + 256], 0)
+                den += m
+            return np.where(den > 0, num / np.maximum(den, 1), F)
+
         pad = np.pad(Ft, ((1, 1), (1, 1), (0, 0)), mode="edge")
-        nb = [pad[dy:dy + 256, dx:dx + 256] for dy in range(3) for dx in range(3)]
-        noise = sum(np.sqrt(((Ft - n) ** 2).sum(-1)) for n in nb) / 8.0
-        noisy = (noise > LOWPASS_T)[..., None]
+        noise = np.zeros((256, 256))
+        cnt = np.zeros((256, 256))
+        for i, (dy, dx) in enumerate((y, x) for y in range(3) for x in range(3)):
+            if (dy, dx) == (1, 1):
+                continue
+            m = same[i]
+            noise += np.where(m, np.sqrt(((Ft - pad[dy:dy + 256, dx:dx + 256]) ** 2).sum(-1)), 0)
+            cnt += m
+        noisy = ((noise / np.maximum(cnt, 1)) > LOWPASS_T)[..., None]
         for _ in range(LOWPASS):
-            pad = np.pad(Ft, ((1, 1), (1, 1), (0, 0)), mode="edge")
-            box = sum(pad[dy:dy + 256, dx:dx + 256]
-                      for dy in range(3) for dx in range(3)) / 9.0
-            Ft = np.where(noisy, box, Ft)
+            Ft = np.where(noisy, box(Ft), Ft)
     return idx, P, Ft
 
 
@@ -281,8 +303,11 @@ def plan_page(polys, blob, off, pals, variants, rows=ROWS):
     """
     from PIL import Image
     V = len(variants)
-    idx, P, Ft = features(blob, off, pals, variants)
     polys, comps, cover, root = components(polys)
+    label = np.full(65536, -1)
+    for ci, c in enumerate(comps):
+        label[c] = ci
+    idx, P, Ft = features(blob, off, pals, variants, label.reshape(256, 256))
     feat = Ft.reshape(-1, V * 3)
     groups = group_components(comps, feat, rows)
     body = body_indices(P)[idx].ravel() if (BODY_SPLIT and V >= 4) else None
