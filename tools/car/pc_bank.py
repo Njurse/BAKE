@@ -39,7 +39,7 @@ import pc_paint                   # noqa: E402
 PAGE_PLANS = {}                   # (civ|cop, page) -> pc_paint.plan_page result
 
 SHARED_IDS = {}                   # shared page file -> (rects, ids)
-COLOUR = pc_colour.DEFAULT        # tune the colour reduction in pc_colour.Config
+COLOUR = pc_colour.DEFAULT        # rect grouping + the 16-bit pages (pc_colour.Config)
 
 DEFAULT_LEVELS = "F:/Games/Driver You Are The Wheelman/Levels"
 LEVEL, D3D = "miami_01.lev", "Miami.d3d"
@@ -137,131 +137,6 @@ def derive_handling(verts, ctx, is_cop=False, name=""):
     return exportd2.cosmetics_fields(rec), di
 
 
-def _rect_colours(px):
-    """Unique 5-bit-snapped colours of a pixel block and how often each occurs."""
-    import numpy as np
-    snap = px.reshape(-1, 3).astype(int) >> 3
-    keys = snap[:, 0] * 1024 + snap[:, 1] * 32 + snap[:, 2]
-    u, c = np.unique(keys, return_counts=True)
-    col = np.stack([u // 1024, (u // 32) % 32, u % 32], 1) * 8.0 + 4
-    return col, c.astype(float)
-
-
-def _pal_err(col, cnt, k=16, iters=6):
-    """Squared error of the best k colours for (col, cnt): the cost of putting
-    all of those pixels in one CLUT row. Counts are softened (^0.6) so glass
-    tints, lights and trim are not drowned by the body colour."""
-    import numpy as np
-    w = np.array([2.0, 4.0, 3.0])
-    if len(col) <= k:
-        return 0.0
-    cw = cnt ** 0.6
-    rng = np.random.RandomState(3)
-    cent = [col[rng.choice(len(col), p=cw / cw.sum())]]
-    for _ in range(k - 1):
-        d = np.min([(((col - c) * w) ** 2).sum(1) for c in cent], axis=0)
-        pr = d * cw
-        cent.append(col[rng.choice(len(col), p=pr / pr.sum())]
-                    if pr.sum() else col[0])
-    cent = np.array(cent)
-    for _ in range(iters):
-        d = (((col[:, None, :] - cent[None]) * w) ** 2).sum(-1)
-        lab = d.argmin(1)
-        for j in range(k):
-            m = lab == j
-            if m.any():
-                cent[j] = (col[m] * cw[m, None]).sum(0) / cw[m].sum()
-    d = (((col[:, None, :] - cent[None]) * w) ** 2).sum(-1).min(1)
-    return float((d * cw).sum())
-
-
-def rect_rows(names, page, image, k=8):
-    """Texture id per named rect on `page`, at most `k` ids.
-
-    The engine draws a page with at most 8 CLUT rows of 16 colours. Rects are
-    merged greedily, always joining the two groups whose shared 16-colour row
-    loses the least, so a glass panel or a lights strip is not forced into a
-    body-colour row unless nothing cheaper exists.
-    Returns ([(x, y, w, h)], [id per rect]).
-    """
-    import numpy as np
-    rects = [(x, y, w + 1, h + 1) for _n, p, x, y, w, h in names if p == page]
-    px = np.array(image.convert("RGB"))
-    n = len(rects)
-    if n <= k:
-        return rects, list(range(n))
-    cols = [_rect_colours(px[y:y + h, x:x + w]) for x, y, w, h in rects]
-    groups = {i: [i] for i in range(n)}
-    gcol = {i: cols[i] for i in range(n)}
-
-    def merged(a, b):
-        ca, na = gcol[a]
-        cb, nb = gcol[b]
-        allc = np.concatenate([ca, cb])
-        alln = np.concatenate([na, nb])
-        keys = allc[:, 0] * 1e6 + allc[:, 1] * 1e3 + allc[:, 2]
-        u, inv = np.unique(keys, return_inverse=True)
-        cnt = np.bincount(inv, weights=alln)
-        col = np.zeros((len(u), 3))
-        col[inv] = allc
-        return col, cnt
-
-    err = {i: _pal_err(*gcol[i]) for i in groups}
-    pair = {}
-    while len(groups) > k:
-        ids = sorted(groups)
-        for ai, a in enumerate(ids):
-            for b in ids[ai + 1:]:
-                if (a, b) not in pair:
-                    pair[(a, b)] = _pal_err(*merged(a, b)) - err[a] - err[b]
-        (a, b), _ = min(((ab, pair[ab]) for ab in pair
-                         if ab[0] in groups and ab[1] in groups),
-                        key=lambda t: t[1])
-        gcol[a] = merged(a, b)
-        err[a] = _pal_err(*gcol[a])
-        groups[a] += groups.pop(b)
-        for key in [q for q in pair if a in q or b in q]:
-            del pair[key]
-    out = [0] * n
-    for gi, g in enumerate(sorted(groups)):
-        for r in groups[g]:
-            out[r] = gi
-    return rects, out
-
-
-def make_idfn(page_rects, page):
-    """Face -> texture id from the rect holding the face's UV centre."""
-    rects, ids = page_rects
-
-    def idfn(f):
-        if f.texture != page or not f.uv:
-            return 0
-        us = [u for u, _v in f.uv]
-        vs = [v for _u, v in f.uv]
-        cu, cv = sum(us) / len(us), sum(vs) / len(vs)
-        best, bd = 0, 1e9
-        for i, (x, y, w, h) in enumerate(rects):
-            dx = max(x - cu, 0, cu - (x + w))
-            dy = max(y - cv, 0, cv - (y + h))
-            d = dx * dx + dy * dy
-            if d < bd:
-                best, bd = ids[i], d
-        return best
-    return idfn
-
-
-def _opaque(img):
-    """Exact black (0,0,0) is the engine's transparent texel: on a body or a
-    tyre it punches a hole. Make real black the darkest OPAQUE shade (4,4,4 ->
-    CLUT 0x0421). Transparency in a bank is declared with the magenta key."""
-    import numpy as np
-    from PIL import Image
-    a = np.array(img.convert("RGB"))
-    black = (a == 0).all(-1)
-    a[black] = (4, 4, 4)
-    return Image.fromarray(a)
-
-
 SOUND_FILES = {"idle.wav": "idle.wav", "incar.wav": "incar.wav", "horn1.wav": "HORN1.WAV",
                "horn2.wav": "horn2.wav", "horn3.wav": "horn3.wav",
                "siren.wav": "PERFECTSIREN.WAV"}
@@ -315,11 +190,6 @@ def rect_rows(names, page, image, protect=0, rows=None):
     rects = [(x, y, w + 1, h + 1) for _n, p, x, y, w, h in names if p == page]
     return rects, pc_colour.group_rects(rects, image,
                                          COLOUR if rows is None else __import__('dataclasses').replace(COLOUR, rows=rows), protect)
-
-
-def prequantize(img, rects, ids):
-    """The page reduced to <= 16 colours per texture id (see pc_colour)."""
-    return pc_colour.quantize_page(img, rects, ids, COLOUR)
 
 
 def make_idfn(page_rects, page):
@@ -450,6 +320,11 @@ def _kmeans_palette(px, k=16, iters=14):
 
 def prequantize(img, rects, ids, k=16, strength=14.0):
     """Reduce a full-colour page to <= k colours per texture id, nicely.
+
+    Used for the 8-bit base pages (the cop, and a civ page baked with one
+    paint). pc_colour.quantize_page was measured against this on the cop
+    pages (docs/pc-civ-colour.md, step b) and is worse on every page, so
+    this one stays; pc_colour.Config does not tune it.
 
     Every id (= one CLUT row in the bank) gets its own k-means palette over all
     its rects, then each rect is mapped to it with a 4x4 ordered dither, so

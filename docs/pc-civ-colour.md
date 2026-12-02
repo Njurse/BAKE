@@ -1,4 +1,4 @@
-﻿# PC civ / Newcastle colour reduction - work log
+# PC civ / Newcastle colour reduction - work log
 
 Branch `jer/pc-civ-colour`. One step per commit. Every number comes from
 `tools/car/evalciv.py` run against the real PC levels (Miami `miami_01.lev`,
@@ -53,3 +53,29 @@ Findings:
   before it looks at `protect`.
 - `prequantize` and `rect_rows` are each defined twice in `pc_bank.py`, and the later
   definition wins (see step b).
+
+## b. One copy each of prequantize, rect_rows, make_idfn, _opaque
+
+`pc_bank.py` defined each of these twice. Python keeps the last definition, so the live copies
+were: `rect_rows` (pc_colour grouping), the second `make_idfn` and `_opaque` (byte-identical to
+the first), and the **second** `prequantize`, the old RGB k-means with a 4x4 Bayer dither. The
+first `prequantize`, a wrapper round `pc_colour.quantize_page` (the one `Config` was meant to
+tune), never ran.
+
+Before deleting anything, I measured the `pc_colour` copy in place of the live one. Only the cop
+pages go through `prequantize`; the sample player pages all have cut-outs and use
+`pc_colour.quantize_page` directly through `_keep_clear`.
+
+| cop page | live (old k-means + Bayer) px / blur / view / >5 | pc_colour copy px / blur / view / >5 |
+|---|---|---|
+| 29 | 1.77 / 0.77 / 3.97 / 23.6% | 2.08 / 0.85 / 4.34 / 26.2% |
+| 64 | 1.87 / 0.72 / 5.07 / 26.0% | 2.13 / 0.77 / 5.35 / 30.0% |
+| 65 | 2.04 / 0.95 / 6.21 / 36.2% | 2.27 / 0.99 / 6.42 / 39.0% |
+
+The `pc_colour` copy is worse on every cop page and every column, so I kept the live behaviour
+and deleted the dead copies: the first `rect_rows` with its `_rect_colours`/`_pal_err` helpers,
+the duplicate `make_idfn` and `_opaque`, and the `pc_colour` `prequantize` wrapper. The kept
+`prequantize` now says it is not tuned by `pc_colour.Config`.
+
+evalciv after the change: every page is identical to step a (all deltas 0.00, and the output PNGs
+are byte-identical), so I made no screenshot for this step.
