@@ -397,6 +397,7 @@ CIV_JOINT = True   # civ paints: joint Oklab k-means (pc_colour.quantize_paints)
                    # False = the old index-snapping reduction below
 CIV_DENOISE = None  # (t0, t1) = fit soften_paints' target instead of the page; off:
                     # it raised px on every civ page (docs/pc-civ-colour.md, g)
+CIV_SALIENCE = (4.0, 10.0, 20.0, 2.0, 70.0, 20.0)  # pc_colour.salience: chroma, lightness
 
 
 def civ_variant_images(blob, off, pals, variants, rects, rid):
@@ -410,7 +411,7 @@ def civ_variant_images(blob, off, pals, variants, rects, rid):
         target = (pc_colour.soften_paints(imgs, key, *CIV_DENOISE)
                   if CIV_DENOISE else None)
         return pc_colour.quantize_paints(imgs, rects, rid, COLOUR, key=key,
-                                         target=target)
+                                         target=target, sal=CIV_SALIENCE)
     return _civ_variant_images_indexed(blob, off, pals, variants, rects, rid)
 
 

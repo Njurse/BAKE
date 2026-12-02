@@ -88,3 +88,12 @@ def test_refine_lowers_mean_paint_distance():
     before = pc_colour._paint_dist(X, cent, 2).min(1).mean()
     after = pc_colour._paint_dist(X, pc_colour._refine_paints(X, w, cent, 2, 10), 2).min(1).mean()
     assert after < before
+
+
+def test_salience_weights_lamps_and_highlights_only():
+    rgb = np.array([[[90, 90, 90]] * 2, [[200, 30, 30]] * 2, [[250, 250, 250]] * 2, [[90, 90, 90], [200, 30, 30]]])
+    X = pc_colour.oklab(rgb).reshape(4, 6)
+    s = pc_colour.salience(X, 2, (2.0, 10.0, 20.0, 1.0, 70.0, 20.0))
+    assert s[0] == 1                         # dull grey: count alone
+    assert s[1] > 1.9 and s[2] > 1.9         # red lamp, white highlight
+    assert s[3] == s[1]                      # red in any paint counts

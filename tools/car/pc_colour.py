@@ -388,8 +388,21 @@ def _refine_paints(X, w, cent, n, iters):
     return cent
 
 
+def salience(X, n, sal):
+    """Per joint colour weight >= 1 for quantize_paints: 1 + cg * ramp(chroma)
+    + lg * ramp(lightness), each ramp 0..1 from its start over its span, where
+    chroma and lightness (Oklab x100) are the most of any paint. sal =
+    (cg, c0, cspan, lg, l0, lspan). Lamps, sign lettering and highlights then
+    pull an entry of their own instead of being averaged into the panel."""
+    cg, c0, cs, lg, l0, ls = sal
+    lab = X.reshape(len(X), n, 3)
+    chroma = np.sqrt((lab[..., 1:] ** 2).sum(-1)).max(1)
+    light = lab[..., 0].max(1)
+    return 1 + cg * np.clip((chroma - c0) / cs, 0, 1) + lg * np.clip((light - l0) / ls, 0, 1)
+
+
 def quantize_paints(images, rects, ids, cfg=DEFAULT, key=None, target=None, tries=3,
-                    refine=10):
+                    refine=10, sal=None):
     """Every paint of a shared page reduced with ONE index map.
 
     `images` holds one picture per paint (same texels, another palette). The
@@ -407,6 +420,7 @@ def quantize_paints(images, rects, ids, cfg=DEFAULT, key=None, target=None, trie
     images (a denoised page).
     `refine`: Weiszfeld steps after k-means (_refine_paints); texels then go
     to the entry nearest by summed per-paint distance.
+    `sal`: weight the fit by salience(); None = by texel count alone.
     """
     arr = np.stack([np.array(i.convert("RGB")) for i in images])     # n,h,w,3
     n = len(images)
@@ -429,12 +443,13 @@ def quantize_paints(images, rects, ids, cfg=DEFAULT, key=None, target=None, trie
             continue
         X = tgt[live]
         uq, inv, cnt = np.unique(X.round(2), axis=0, return_inverse=True, return_counts=True)
+        wt = cnt.astype(float) * (1 if sal is None else salience(uq, n, sal))
         if len(uq) <= k:
             cent = uq
         else:
-            cent = min((_kmeans(uq, cnt.astype(float), k, cfg.iters, cfg.seed + t)
+            cent = min((_kmeans(uq, wt, k, cfg.iters, cfg.seed + t)
                         for t in range(tries)), key=lambda ce: ce[1])[0]
-            cent = _refine_paints(uq, cnt.astype(float), cent, n, refine)
+            cent = _refine_paints(uq, wt, cent, n, refine)
         rgb = np.clip(np.round(oklab_to_rgb(cent.reshape(-1, n, 3)) / 8.0) * 8, 8, 248)
         rgb = rgb[np.sort(np.unique(rgb[:, 0], axis=0, return_index=True)[1])]
         pf = oklab(rgb).reshape(len(rgb), n * 3)
