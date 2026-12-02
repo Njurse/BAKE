@@ -79,3 +79,19 @@ the duplicate `make_idfn` and `_opaque`, and the `pc_colour` `prequantize` wrapp
 
 evalciv after the change: every page is identical to step a (all deltas 0.00, and the output PNGs
 are byte-identical), so I made no screenshot for this step.
+## c. group_rects: protect honoured and capped
+
+`protect` is a count of **rects** (the busiest panels keep a CLUT row each), not a list of colours.
+On the civ pages `CIV_ROWS` = 27 is at least the rect count (27/24/25/20), so every rect already
+has a row of its own and the early return at the old `pc_colour.py:200-201` gave the right
+answer. `CIV_PROTECT` simply has nothing to do there. The real defect was the other path: with
+`protect >= rows`, the merge loop was left with zero rows for the panels and crashed (`min()` of
+an empty sequence).
+
+Change: `protect` is capped at `rows - 1` (and at the rect count) before either path, and the
+docstring says what happens when every rect fits. New test `tools/car/test_pc_colour_group.py`
+(3 tests): one row per rect when everything fits; `protect` 9 with 4 rows no longer crashes; the
+busiest rect keeps a solo row. The second test fails on the old code.
+
+evalciv: identical to step a on every page (civ pages re-run, same numbers), so no screenshot.
+Pinning protected **colours** (transparent key, lamps) belongs to the reduction itself (step d).

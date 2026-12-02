@@ -194,9 +194,16 @@ def _rescue(feat, cnt, w, cent, cfg):
 
 # --------------------------------------------------------------------------- grouping
 def group_rects(rects, image, cfg=DEFAULT, protect=0):
-    """One id per rect, at most cfg.rows ids, merging the cheapest pair first."""
+    """One id per rect, at most cfg.rows ids, merging the cheapest pair first.
+
+    The `protect` busiest rects (glass, grille, lights) keep a row each and the
+    plain panels share what is left. At least one row is always left for the
+    panels, so `protect` is capped at cfg.rows - 1. When every rect fits in a
+    row of its own (n <= cfg.rows, e.g. the civ pages with CIV_ROWS 27) every
+    rect, protected or not, already has one, and the ids are 0..n-1."""
     px = np.array(image.convert("RGB"))
     n = len(rects)
+    protect = max(0, min(protect, cfg.rows - 1, n))
     if n <= cfg.rows:
         return list(range(n))
     cols = [_unique(px[y:y + h, x:x + w]) for x, y, w, h in rects]
