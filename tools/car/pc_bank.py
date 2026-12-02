@@ -49,7 +49,7 @@ PAGE_KINDS = ("GT3", "GT4", "FT3", "FT4")
 
 # palettes that read as distinct car colours on the civ pages (the others in
 # the .d3d are tints for the cop / taxi / trucks sharing the page)
-CIV_PALETTES = [4, 6, 8, 10, 14, 16]
+CIV_PALETTES = [4, 6, 8, 10, 2, 14]
 CIV_PAGES = (64, 65)
 
 # the fast bonus cars: 17 = the red Ferrari, 18 = the blue Thunderbird

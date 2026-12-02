@@ -40,7 +40,10 @@ from PIL import Image  # noqa: E402
 
 D3D_16BIT_LISTED = {59, 63, 70, 71}   # in the .d3d (palette variants) but 16-bit
 PAGE_HEAD, PAGE_GAP = 66, 4          # bytes before page 0; bytes after each page
-D3D_8BIT_EXTRA = {57}                 # 8-bit but absent from the .d3d
+D3D_8BIT_EXTRA = {57}
+# NC_01.lev holds 11286 more bytes between its palettes and its first page than
+# the other levels (found by aligning pages 8 and 27 with their texture rects)
+LEVEL_PAGE_SHIFT = {"nc_01.lev": 11286}                 # 8-bit but absent from the .d3d
 CAR_PREFIX = ("PLAYERCAR", "CIVCAR", "COPCAR")
 
 
@@ -94,7 +97,7 @@ def parse_d3d(path):
 
 def load_palettes(level):
     tex = pclev.lump_of(level.lumps, pclev.LUMP_TEXTURES)
-    base = tex[1] + 4
+    base = tex[1] + 4 + 4     # +4: each palette starts one entry later (checked against Driver Texture Editor)
     pals = []
     for p in range(30):
         pal = []
@@ -110,7 +113,8 @@ def page_layout(level, d3d_pages):
     start = tex[1] + 4 + 30 * 1024
     eight = (set(d3d_pages) - D3D_16BIT_LISTED) | D3D_8BIT_EXTRA
     offsets = {}
-    off = start + PAGE_HEAD
+    off = start + PAGE_HEAD + LEVEL_PAGE_SHIFT.get(
+        os.path.basename(getattr(level, "path", "")).lower(), 0)
     for p in range(137):
         offsets[p] = (off, p in eight)
         off += (65536 if p in eight else 131072) + PAGE_GAP
