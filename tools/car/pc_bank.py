@@ -353,10 +353,6 @@ def prequantize(img, rects, ids, k=16, strength=14.0):
 
 CIV_ROWS = 27      # CLUT rows per civ page (the engine copes with 27)
 CIV_PROTECT = 8    # busiest panels keep a row of their own
-MEDIAN_PASSES = 0  # no pre-smoothing: the original texels are kept
-DITHER_MAX = 90.0  # only dither between representatives this close in colour
-BAYER = None
-NOISE_T = 70.0     # mean colour distance (6 paints x RGB) that marks a texel as noise
 CIV_IMGS = {}
 
 
@@ -374,8 +370,6 @@ def _lab(rgb):
 
 LOWPASS = 2           # box passes over noisy texels (0 = keep the original dither)
 LOWPASS_T = 40.0      # mean Lab distance (all paints) that marks a texel as noise
-T_FIXED = 5.0          # paints agree within this Lab distance -> a fixed colour
-DITHER_BODY = False    # ordered dither of smooth VARIABLE (paint) texels only
 
 
 def _kmeans(X, k, seeds):
@@ -419,28 +413,19 @@ def _civ_variant_images_indexed(blob, off, pals, variants, rects, rid):
     """One image per paint, sharing ONE index structure (no smoothing).
 
     The bake gives paint k a colour per CLUT index, so every paint uses the same
-    index per texel and each CLUT row holds 16 of the page's 256 indices. An
-    index is FIXED when all paints agree on its colour (glass, chrome, lamps,
-    badges) and VARIABLE when they differ (body paint). Per row, F fixed and
-    V = 16 - F variable entries are chosen by k-means in CIELAB (fixed: the
-    colour; variable: the six paints' colours together), seeded with the
-    brightest and darkest colour of each kind so large dark glass cannot pull
-    chrome dark. A texel maps to the nearest entry of its own kind.
+    index per texel and each CLUT row holds 16 of the page's 256 indices. Per
+    row, 16 indices are chosen by k-means in CIELAB over the six paints'
+    colours together, seeded with the brightest and darkest texel so large
+    dark glass cannot pull chrome dark, and each texel maps to the nearest.
+    (There was a FIXED/VARIABLE split for indices all paints agree on; no
+    index on the PC civ pages comes within 24 Lab of agreeing, so it never
+    ran - docs/pc-civ-colour.md, step e.)
     """
     import numpy as np
     from PIL import Image
-    global BAYER
-    if BAYER is None:
-        BAYER = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]])
     idx = np.frombuffer(bytes(blob[off:off + 65536]), np.uint8).reshape(256, 256).copy()
     P = np.array([[pals[v % 30][i] for i in range(256)] for v in variants], float)
     L = _lab(P)                                           # V,256,3
-    spread = np.zeros(256)
-    for i in range(len(variants)):
-        for j in range(i + 1, len(variants)):
-            spread = np.maximum(spread, np.sqrt(((L[i] - L[j]) ** 2).sum(-1)))
-    fixed_ix = spread < T_FIXED                           # per page index
-    Lm = L.mean(0)                                        # 256,3 (fixed colour)
     Lv = L.transpose(1, 0, 2).reshape(256, -1)            # 256,V*3
     # The page is a heavily dithered 8-bit texture (glass, lamps and grilles are
     # index noise in EVERY palette); the PC game shows it bilinear-filtered, so it
@@ -466,31 +451,11 @@ def _civ_variant_images_indexed(blob, off, pals, variants, rects, rid):
         ys, xs = np.nonzero(mask)
         if len(ys) == 0 or len(np.unique(idx[ys, xs])) <= 16:
             continue
-        ti = idx[ys, xs]
-        isf = fixed_ix[ti]
-        f = isf.mean()
-        F = int(min(8, max(2, round(16 * f))))
-        if not isf.any():
-            F = 0
-        if isf.all():
-            F = 16
-        V = 16 - F
-        out = np.empty(len(ys), np.int64)
-        for kind, k in (("f", F), ("v", V)):
-            sel = isf if kind == "f" else ~isf
-            if k == 0 or not sel.any():
-                continue
-            feat = (Lm if kind == "f" else Lv)
-            cand = np.nonzero(fixed_ix if kind == "f" else ~fixed_ix)[0]
-            X = (Ft[ys, xs][sel] if kind == "v" and LOWPASS else feat[ti[sel]])
-            lum = X[:, 0] if kind == "f" else X[:, 0::3].sum(1)
-            seeds = [X[lum.argmax()], X[lum.argmin()]][:k]
-            cent = _kmeans(X, k, seeds)
-            ci = np.unique((((cent[:, None] - feat[cand][None]) ** 2).sum(-1)).argmin(1))
-            ri = cand[ci]
-            d = ((X[:, None] - feat[ri][None]) ** 2).sum(-1)
-            out[sel] = ri[d.argmin(1)]
-        rep[ys, xs] = out
+        X = Ft[ys, xs] if LOWPASS else Lv[idx[ys, xs]]
+        lum = X[:, 0::3].sum(1)
+        cent = _kmeans(X, 16, [X[lum.argmax()], X[lum.argmin()]])
+        ri = np.unique((((cent[:, None] - Lv[None]) ** 2).sum(-1)).argmin(1))
+        rep[ys, xs] = ri[(((X[:, None] - Lv[ri][None]) ** 2).sum(-1)).argmin(1)]
     return [_opaque(Image.fromarray(P[k][rep].astype(np.uint8)))
             for k in range(len(variants))]
 

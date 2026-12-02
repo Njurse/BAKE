@@ -146,3 +146,16 @@ Screenshot (original | a baseline | d flag on, paints 0 and 2):
 `tmp\colorcomp\out\steps\step_d_joint_flag_on_nc_civ_p9.png`.
 Flag on looks almost like the original, noise included. No black crush, and lamps and badges are
 intact.
+## e. Dead FIXED/VARIABLE split removed from the old civ reduction
+
+`_civ_variant_images_indexed` (the default while `CIV_JOINT` is off) split each row into FIXED
+indices (all paints within `T_FIXED` = 5 Lab) and VARIABLE ones. On the PC civ pages the closest
+any index comes to agreeing across the six paints is 24 Lab (median 62), so `F` was always 0 and
+only the variable branch ran. Removed: `T_FIXED`, the spread/`fixed_ix`/`Lm` computation, and the
+F/V loop, plus the unused `MEDIAN_PASSES`, `DITHER_MAX`, `BAYER`, `NOISE_T`, `DITHER_BODY`. What
+is left is the variable branch on its own.
+
+evalciv: identical to step a, and the civ PNGs are byte-identical (checked Miami 64/65 and NC
+9/10), so no screenshot. On a palette set where some index does agree across paints, that index
+now joins the joint k-means instead of getting a reserved slot. That is a behaviour change, but
+only for inputs this bank never sees.
