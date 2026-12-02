@@ -220,4 +220,17 @@ Screenshots (original | a baseline | f):
 No black crush and no garbage. Known limit: on Newcastle 9, yellow and red detail that exists only
 as scattered dither speckles (not a solid patch) averages to tan, as it did in the baseline.
 
-Speed: about 4 s per civ page (was 3 s).
+Speed: a civ page now takes 7-9 s in evalciv (decode, reduction and scoring), against about 3 s for the old path.
+## Real bake check (Miami PC TRAFFIC)
+
+This used the normal converter path, writing into the worktree only (nothing installed):
+
+    python tools/car/pc_bank.py --assets bakeout/pccars --out bakeout/banks \
+        --d2 <JERICHO>/src_rebuild/bin/Release_dev/DRIVER2/LEVELS --groups "PC TRAFFIC" --bake
+
+Result: `bank ok: PC TRAFFIC.LEV (860160 bytes, 10 cars, 6 sets)`, and the report's `checks` say
+`ok: true, problems: []`. The `warnings` list is identical to the installed tree's PC TRAFFIC
+report (47: D2 donor slots, sound levelling). Against that report, the bake warnings differ only
+by 2 more informational "new leftover island" texture moves (1730 to 1732), and there are 177
+palette records against 167 (the civ rows no longer collapse entries). The bank was not installed
+or launched.
