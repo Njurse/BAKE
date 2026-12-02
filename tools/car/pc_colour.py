@@ -193,7 +193,7 @@ def _rescue(feat, cnt, w, cent, cfg):
 
 
 # --------------------------------------------------------------------------- grouping
-def group_rects(rects, image, cfg=DEFAULT):
+def group_rects(rects, image, cfg=DEFAULT, protect=0):
     """One id per rect, at most cfg.rows ids, merging the cheapest pair first."""
     px = np.array(image.convert("RGB"))
     n = len(rects)
@@ -201,7 +201,10 @@ def group_rects(rects, image, cfg=DEFAULT):
         return list(range(n))
     cols = [_unique(px[y:y + h, x:x + w]) for x, y, w, h in rects]
     gcol = dict(enumerate(cols))
+    # `protect` busiest rects (glass, grille, lights) keep a row each; the plain
+    # panels share the remaining rows
     groups = {i: [i] for i in range(n)}
+    rows = cfg.rows
 
     def merged(a, b):
         ca, na = gcol[a]
@@ -223,8 +226,12 @@ def group_rects(rects, image, cfg=DEFAULT):
                        cfg.group_iters, cfg.seed)[1]
 
     err = {i: cost(gcol[i]) for i in groups}
+    prot = sorted(groups, key=lambda i: -err[i])[:protect]
+    for i in prot:
+        del groups[i]
+    rows = cfg.rows - len(prot)
     pair = {}
-    while len(groups) > cfg.rows:
+    while len(groups) > rows:
         ids = sorted(groups)
         for ai, a in enumerate(ids):
             for b in ids[ai + 1:]:
@@ -241,6 +248,8 @@ def group_rects(rects, image, cfg=DEFAULT):
     for gi, g in enumerate(sorted(groups)):
         for r in groups[g]:
             out[r] = gi
+    for j, r in enumerate(prot):
+        out[r] = len(groups) + j
     return out
 
 

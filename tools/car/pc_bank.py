@@ -46,7 +46,7 @@ PAGE_KINDS = ("GT3", "GT4", "FT3", "FT4")
 
 # palettes that read as distinct car colours on the civ pages (the others in
 # the .d3d are tints for the cop / taxi / trucks sharing the page)
-CIV_PALETTES = [4, 6, 8, 10, 12, 18]
+CIV_PALETTES = [4, 6, 8, 10, 14, 16]
 CIV_PAGES = (64, 65)
 
 # the fast bonus cars: 17 = the red Ferrari, 18 = the blue Thunderbird
@@ -57,6 +57,19 @@ GROUPS = [
     ("PC CARS 1", ["PLAYERCAR%dCLEAN" % n for n in PLAYER_ORDER[:12]]),
     ("PC CARS 2", ["PLAYERCAR%dCLEAN" % n for n in PLAYER_ORDER[12:]]),
     ("PC TRAFFIC", ["CIVCAR%dCLEAN" % n for n in range(1, 10)] + ["COPCARCLEAN"]),
+]
+
+
+# Newcastle's civilian bodies are Miami's in a different order (matched by mesh
+# size); names with no entry (CIVCAR1, PLAYERCAR16) use the default estimate
+AXLE_ALIAS = {}
+NC_ALIAS = {"CIVCAR1": "-", "CIVCAR2": "CIVCAR1", "CIVCAR4": "CIVCAR9",
+            "CIVCAR7": "CIVCAR4", "CIVCAR8": "CIVCAR7", "CIVCAR9": "CIVCAR8",
+            "PLAYERCAR16": "-"}
+# Newcastle's other bodies (CIVCAR3-9, cop) have no texture data in NC_01.lev
+# (texindex 255) and are Miami's meshes, so only these four are baked
+NC_GROUPS = [
+    ("PC NEWCASTLE", ["PLAYERCAR16CLEAN", "PLAYERCAR1CLEAN", "CIVCAR1CLEAN", "CIVCAR2CLEAN"]),
 ]
 
 
@@ -73,7 +86,28 @@ def donor_context(d2_levels, donor_city="CHICAGO"):
     return recs, bb, order, halves
 
 
-def derive_handling(verts, ctx, is_cop=False):
+# axle positions as a fraction of body length from the body centre (rear, front):
+# the midpoints of the two vertex columns that bound each wheel arch in the PC mesh
+# (the arches are not cut into the silhouette, so they cannot be measured from it).
+AXLES = {
+    "CIVCAR1": (-.34, .235), "CIVCAR2": (-.31, .22), "CIVCAR3": (-.345, .255),
+    "CIVCAR4": (-.36, .30), "CIVCAR5": (-.30, .235), "CIVCAR6": (-.275, .28),
+    "CIVCAR7": (-.28, .255), "CIVCAR8": (-.295, .245), "CIVCAR9": (-.30, .245),
+    "COPCAR": (-.30, .235), "PLAYERCAR1": (-.265, .255), "PLAYERCAR2": (-.33, .235),
+    "PLAYERCAR3": (-.305, .265), "PLAYERCAR4": (-.33, .255), "PLAYERCAR5": (-.30, .265),
+    "PLAYERCAR6": (-.295, .255), "PLAYERCAR7": (-.335, .25), "PLAYERCAR8": (-.295, .245),
+    "PLAYERCAR9": (-.36, .19), "PLAYERCAR10": (-.325, .25), "PLAYERCAR11": (-.28, .28),
+    "PLAYERCAR12": (-.31, .26), "PLAYERCAR13": (-.295, .265), "PLAYERCAR14": (-.28, .26),
+    "PLAYERCAR15": (-.295, .245), "PLAYERCAR17": (-.36, .225), "PLAYERCAR18": (-.31, .265),
+}
+
+# raise the body on its wheels (units of the handling record; +y is down)
+RIDE_LIFT = {"PLAYERCAR3": 10}
+# wheel track (x) scale for cars whose donor track came out too narrow
+TRACK = {"PLAYERCAR7": 1.06}
+
+
+def derive_handling(verts, ctx, is_cop=False, name=""):
     recs, bb, order, halves = ctx
     bmin, bmax = wheelgeom.body_bbox(verts)
     half = [(bmax[i] - bmin[i]) / 2.0 * SCALE for i in range(3)]
@@ -81,11 +115,18 @@ def derive_handling(verts, ctx, is_cop=False):
     drec = recs[di]
     dcentres = cosmetics1.engine_wheel_positions(drec["wheelDisp"], drec["sA"][5])
     centres = wheelgeom.placement_from_donor(verts, bb[di], dcentres, SCALE)
-    # a donor's wheelbase is a Driver 2 proportion (~0.49 of the body here);
-    # real cars of this era sit at ~0.60: axles at -0.305 L and +0.29 L
+    # a donor's wheelbase is a Driver 2 proportion (~0.49 of the body here), so
+    # the axles are placed from the PC meshes' own wheel arches instead. Measured
+    # on PLAYERCAR3/10 and CIVCAR2 (arch gap centres): -0.30 L and +0.25 L of the
+    # body length (wheelbase ~0.55 L). The earlier +0.29 L put the front axle
+    # ~0.04 L ahead of its arch.
     length = (bmax[2] - bmin[2]) * SCALE
     zc = (bmin[2] + bmax[2]) / 2.0 * SCALE
-    centres = [(x, y, zc + (-0.305 if z < zc else 0.29) * length)
+    key = AXLE_ALIAS.get(name.replace("CLEAN", ""), name.replace("CLEAN", ""))
+    rear, front = AXLES.get(key, (-0.30, 0.25))
+    lift = RIDE_LIFT.get(key, 0)
+    trk = TRACK.get(key, 1.0)
+    centres = [(x * trk, y + lift, zc + (rear if z < zc else front) * length)
                for x, y, z in centres]
     rec = cosmetics1.build_record(verts, SCALE, centres, WHEEL_RADIUS, drec,
                                   bb[di], is_cop=is_cop)
@@ -265,10 +306,11 @@ def export_wheels(lev, d3d, assets_dir):
         Image.fromarray(a).save(os.path.join(out, "wheel%s.png" % name))
 
 
-def rect_rows(names, page, image):
+def rect_rows(names, page, image, protect=0, rows=None):
     """([(x, y, w, h)] panels of `page`, texture id per panel) - see pc_colour."""
     rects = [(x, y, w + 1, h + 1) for _n, p, x, y, w, h in names if p == page]
-    return rects, pc_colour.group_rects(rects, image, COLOUR)
+    return rects, pc_colour.group_rects(rects, image,
+                                         COLOUR if rows is None else __import__('dataclasses').replace(COLOUR, rows=rows), protect)
 
 
 def prequantize(img, rects, ids):
@@ -422,6 +464,154 @@ def prequantize(img, rects, ids, k=16, strength=14.0):
     return Image.fromarray(out)
 
 
+CIV_ROWS = 27      # CLUT rows per civ page (the engine copes with 27)
+CIV_PROTECT = 8    # busiest panels keep a row of their own
+MEDIAN_PASSES = 0  # no pre-smoothing: the original texels are kept
+DITHER_MAX = 90.0  # only dither between representatives this close in colour
+BAYER = None
+NOISE_T = 70.0     # mean colour distance (6 paints x RGB) that marks a texel as noise
+CIV_IMGS = {}
+
+
+def _lab(rgb):
+    """sRGB 0-255 (..., 3) -> CIELAB."""
+    import numpy as np
+    c = np.asarray(rgb, float) / 255.0
+    c = np.where(c > 0.04045, ((c + 0.055) / 1.055) ** 2.4, c / 12.92)
+    M = np.array([[.4124, .3576, .1805], [.2126, .7152, .0722], [.0193, .1192, .9505]])
+    xyz = c @ M.T / np.array([.95047, 1.0, 1.08883])
+    f = np.where(xyz > 0.008856, np.cbrt(xyz), 7.787 * xyz + 16 / 116)
+    return np.stack([116 * f[..., 1] - 16, 500 * (f[..., 0] - f[..., 1]),
+                     200 * (f[..., 1] - f[..., 2])], -1)
+
+
+LOWPASS = 2           # box passes over noisy texels (0 = keep the original dither)
+LOWPASS_T = 40.0      # mean Lab distance (all paints) that marks a texel as noise
+T_FIXED = 5.0          # paints agree within this Lab distance -> a fixed colour
+DITHER_BODY = False    # ordered dither of smooth VARIABLE (paint) texels only
+
+
+def _kmeans(X, k, seeds):
+    """k-means in Lab; the first len(seeds) centres (brightest/darkest) stay put."""
+    import numpy as np
+    cent = [s for s in seeds]
+    while len(cent) < k:
+        d = np.min([((X - c) ** 2).sum(1) for c in cent], axis=0)
+        cent.append(X[d.argmax()])
+    cent = np.array(cent[:k], float)
+    for _ in range(20):
+        lab = (((X[:, None] - cent[None]) ** 2).sum(-1)).argmin(1)
+        new = cent.copy()
+        for j in range(k):
+            m = lab == j
+            if m.any():
+                new[j] = X[m].mean(0)
+        if np.allclose(new, cent, atol=.01):
+            break
+        cent = new
+    return cent
+
+
+def civ_variant_images(blob, off, pals, variants, rects, rid):
+    """One image per paint, sharing ONE index structure (no smoothing).
+
+    The bake gives paint k a colour per CLUT index, so every paint uses the same
+    index per texel and each CLUT row holds 16 of the page's 256 indices. An
+    index is FIXED when all paints agree on its colour (glass, chrome, lamps,
+    badges) and VARIABLE when they differ (body paint). Per row, F fixed and
+    V = 16 - F variable entries are chosen by k-means in CIELAB (fixed: the
+    colour; variable: the six paints' colours together), seeded with the
+    brightest and darkest colour of each kind so large dark glass cannot pull
+    chrome dark. A texel maps to the nearest entry of its own kind.
+    """
+    import numpy as np
+    from PIL import Image
+    global BAYER
+    if BAYER is None:
+        BAYER = np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]])
+    idx = np.frombuffer(bytes(blob[off:off + 65536]), np.uint8).reshape(256, 256).copy()
+    P = np.array([[pals[v % 30][i] for i in range(256)] for v in variants], float)
+    L = _lab(P)                                           # V,256,3
+    spread = np.zeros(256)
+    for i in range(len(variants)):
+        for j in range(i + 1, len(variants)):
+            spread = np.maximum(spread, np.sqrt(((L[i] - L[j]) ** 2).sum(-1)))
+    fixed_ix = spread < T_FIXED                           # per page index
+    Lm = L.mean(0)                                        # 256,3 (fixed colour)
+    Lv = L.transpose(1, 0, 2).reshape(256, -1)            # 256,V*3
+    # The page is a heavily dithered 8-bit texture (glass, lamps and grilles are
+    # index noise in EVERY palette); the PC game shows it bilinear-filtered, so it
+    # reads as smooth. Nearest sampling here shows the noise, so texels that clash
+    # with their neighbours are low-passed (box 3x3) before the 16 colours are
+    # chosen; smooth bodies are untouched.
+    Ft = Lv[idx]
+    if LOWPASS:
+        pad = np.pad(Ft, ((1, 1), (1, 1), (0, 0)), mode="edge")
+        nb = [pad[dy:dy + 256, dx:dx + 256] for dy in range(3) for dx in range(3)]
+        noise = sum(np.sqrt(((Ft - n) ** 2).sum(-1)) for n in nb) / 8.0
+        noisy = (noise > LOWPASS_T)[..., None]
+        for _ in range(LOWPASS):
+            pad = np.pad(Ft, ((1, 1), (1, 1), (0, 0)), mode="edge")
+            box = sum(pad[dy:dy + 256, dx:dx + 256] for dy in range(3) for dx in range(3)) / 9.0
+            Ft = np.where(noisy, box, Ft)
+    rep = idx.copy()
+    for gid in sorted(set(rid)):
+        mask = np.zeros((256, 256), bool)
+        for (x, y, w, h), g in zip(rects, rid):
+            if g == gid:
+                mask[y:y + h, x:x + w] = True
+        ys, xs = np.nonzero(mask)
+        if len(ys) == 0 or len(np.unique(idx[ys, xs])) <= 16:
+            continue
+        ti = idx[ys, xs]
+        isf = fixed_ix[ti]
+        f = isf.mean()
+        F = int(min(8, max(2, round(16 * f))))
+        if not isf.any():
+            F = 0
+        if isf.all():
+            F = 16
+        V = 16 - F
+        out = np.empty(len(ys), np.int64)
+        for kind, k in (("f", F), ("v", V)):
+            sel = isf if kind == "f" else ~isf
+            if k == 0 or not sel.any():
+                continue
+            feat = (Lm if kind == "f" else Lv)
+            cand = np.nonzero(fixed_ix if kind == "f" else ~fixed_ix)[0]
+            X = (Ft[ys, xs][sel] if kind == "v" and LOWPASS else feat[ti[sel]])
+            lum = X[:, 0] if kind == "f" else X[:, 0::3].sum(1)
+            seeds = [X[lum.argmax()], X[lum.argmin()]][:k]
+            cent = _kmeans(X, k, seeds)
+            ci = np.unique((((cent[:, None] - feat[cand][None]) ** 2).sum(-1)).argmin(1))
+            ri = cand[ci]
+            d = ((X[:, None] - feat[ri][None]) ** 2).sum(-1)
+            out[sel] = ri[d.argmin(1)]
+        rep[ys, xs] = out
+    return [_opaque(Image.fromarray(P[k][rep].astype(np.uint8)))
+            for k in range(len(variants))]
+
+
+def _punch_clear(img, raw, rects):
+    """`img` (the reduced page) with the PC art's transparent texels restored.
+
+    The PC game draws exact black (0,0,0) as transparent: the semicircle cut
+    out of each side panel for the wheel, the gaps in the underside. `_opaque`
+    keeps real black from punching holes through the colour reduction, so the
+    transparency is re-applied here, inside the named texture rects only (the
+    black between them is unused page). Exact (0,0,0) at tolerance 0 is what
+    the bake already sends to 0x0000, so no key has to be declared."""
+    import numpy as np
+    from PIL import Image
+    a = np.array(img.convert("RGB"))
+    clear = (np.array(raw.convert("RGB")) == 0).all(-1)
+    inside = np.zeros(clear.shape, bool)
+    for x, y, w, h in rects:
+        inside[y:y + h, x:x + w] = True
+    a[clear & inside] = (0, 0, 0)
+    return Image.fromarray(a)
+
+
 def build_assets(lev, d3d, models, assets_dir, palettes):
     """Write OBJ + PNGs for every wanted model. Returns {name: info}.
 
@@ -465,6 +655,17 @@ def build_assets(lev, d3d, models, assets_dir, palettes):
                         # are still needed to place the faces
                         img = _opaque(pcx.decode8(lev.blob, off, pals[pi % 30]))
                         SHARED_IDS[fn] = rect_rows(texnames, p, img)
+                    if civ and not cop and len(variants) > 1:
+                        if (p, "k") not in CIV_IMGS:
+                            base = _opaque(pcx.decode8(lev.blob, off, pals[variants[0] % 30]))
+                            rr = rect_rows(texnames, p, base, rows=CIV_ROWS, protect=CIV_PROTECT)
+                            CIV_IMGS[(p, "k")] = (rr, civ_variant_images(
+                                lev.blob, off, pals, variants, rr[0], rr[1]))
+                        rr, imgs = CIV_IMGS[(p, "k")]
+                        SHARED_IDS[fn] = rr
+                        imgs[k].save(path)
+                        names.append(fn)
+                        continue
                     if not os.path.exists(path):
                         img = _opaque(pcx.decode8(lev.blob, off, pals[pi % 30]))
                         if k == 0:
@@ -478,10 +679,15 @@ def build_assets(lev, d3d, models, assets_dir, palettes):
                 files[p] = (shared, names)
             else:
                 fn = "page%d.png" % p
-                full = _opaque(pcx.decode16(lev.blob, off))
+                raw = pcx.decode16(lev.blob, off)
+                full = _opaque(raw)
                 full.save(os.path.join(d, "full_" + fn))      # untouched art
                 rects, rid = rect_rows(texnames, p, full)
-                prequantize(full, rects, rid).save(os.path.join(d, fn))
+                # the PC game colour-keys exact black (the wheel arches, the
+                # gaps in the underside): put those texels back after the
+                # reduction so the bake sends them to CLUT 0x0000
+                _punch_clear(prequantize(full, rects, rid), raw, rects).save(
+                    os.path.join(d, fn))
                 files[p] = (d, [fn])
                 idfns16[p] = make_idfn((rects, rid), p)
         setmap = {p: i + 1 for i, p in enumerate(pages)}
@@ -560,7 +766,7 @@ def write_bank(out_dir, name, models, info, ctx, assets_dir):
                              os.path.join(cdir, i["obj"]),
                              {i["setmap"][p]: setmap[p] for p in i["pages"]})
         is_cop = mname.startswith("COPCAR")
-        handling, di = derive_handling(i["verts"], ctx, is_cop=is_cop)
+        handling, di = derive_handling(i["verts"], ctx, is_cop=is_cop, name=mname)
         if mname in BONUS_POWER:      # the two fast bonus cars
             handling["powerRatio"] = int(handling["powerRatio"] * BONUS_POWER[mname])
             handling["traction"] = int(handling["traction"] * 1.1)
@@ -672,8 +878,15 @@ def main(argv=None):
     ap.add_argument("--d2", help="Driver 2 LEVELS folder (*.LCF donors)")
     ap.add_argument("--bake", action="store_true",
                     help="also bake each bank, install the LEV/LCF and write the .bat scripts")
+    ap.add_argument("--newcastle", action="store_true",
+                    help="bake NC_01.lev's cars (PC NC CARS, PC NC TRAFFIC) instead of Miami's")
     ap.add_argument("--groups", help="comma list of 'PC CARS 1','PC CARS 2','PC TRAFFIC' (default all)")
     args = ap.parse_args(argv)
+    global LEVEL, D3D, GROUPS
+    if args.newcastle:
+        LEVEL, D3D = "NC_01.lev", "NC_01.d3d"
+        GROUPS = NC_GROUPS
+        AXLE_ALIAS.update(NC_ALIAS)
 
     d2 = args.d2 or exportd2.d1_donor_levels(os.path.join(args.levels, LEVEL))
     if not d2:
