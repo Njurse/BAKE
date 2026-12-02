@@ -1,0 +1,65 @@
+"""pc_colour.quantize_paints: one index map shared by every paint of a page."""
+
+import os
+import sys
+
+import numpy as np
+from PIL import Image
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import pc_colour  # noqa: E402
+
+
+def _paints(seed=2, n=3):
+    """A 32x32 page, two rects; paint k is a hue-shifted copy (body) with a
+    shared grey trim, plus some noise so a row needs reducing."""
+    rng = np.random.RandomState(seed)
+    base = rng.randint(30, 230, (32, 32, 3))
+    out = []
+    for k in range(n):
+        a = np.roll(base, k, axis=-1).copy()
+        a[:, 28:] = 128                       # trim, the same in every paint
+        out.append(Image.fromarray(np.clip(a, 4, 255).astype(np.uint8)))
+    return out, [(0, 0, 16, 32), (16, 0, 16, 32)], [0, 1]
+
+
+def _rows(imgs, rects, ids):
+    arr = [np.array(i).astype(int) for i in imgs]
+    for gid in sorted(set(ids)):
+        sel = [r for r, g in zip(rects, ids) if g == gid]
+        keys = [np.concatenate([(a[y:y + h, x:x + w] * [65536, 256, 1]).sum(-1).ravel()
+                                for x, y, w, h in sel]) for a in arr]
+        yield keys
+
+
+def test_rows_fit_and_paints_map_one_to_one():
+    imgs, rects, ids = _paints()
+    out = pc_colour.quantize_paints(imgs, rects, ids)
+    for keys in _rows(out, rects, ids):
+        u, inv = np.unique(keys[0], return_inverse=True)
+        assert len(u) <= 16
+        for k in keys[1:]:
+            assert len(np.unique(inv * (1 << 24) + k)) == len(u)
+
+
+def test_key_texels_go_to_black_and_nothing_else_does():
+    imgs, rects, ids = _paints()
+    key = np.zeros((32, 32), bool)
+    key[3:6, 3:6] = True
+    out = pc_colour.quantize_paints(imgs, rects, ids, key=key)
+    for o in out:
+        a = np.array(o)
+        black = (a == 0).all(-1)
+        assert black[key].all()
+        assert not black[~key].any()
+        assert (a[~key] >= 8).all()             # 5-bit steps, off 0x0000
+    for keys in _rows(out, rects, ids):
+        assert len(np.unique(keys[0])) <= 16    # the key took one of the 16
+
+
+def test_row_that_already_fits_is_kept_exactly():
+    a = np.full((8, 8, 3), 40, np.uint8)
+    a[:, 4:] = (200, 100, 50)
+    imgs = [Image.fromarray(a), Image.fromarray(a[..., ::-1].copy())]
+    out = pc_colour.quantize_paints(imgs, [(0, 0, 8, 8)], [0])
+    assert all((np.array(o) == np.array(i)).all() for o, i in zip(out, imgs))

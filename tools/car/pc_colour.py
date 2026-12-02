@@ -316,6 +316,78 @@ def quantize_page(image, rects, ids, cfg=DEFAULT):
     return Image.fromarray(out)
 
 
+# --------------------------------------------------------------------------- shared paints
+_OK_M = np.array([[.4122214708, .5363325363, .0514459929],
+                  [.2119034982, .6806995451, .1073969566],
+                  [.0883024619, .2817188376, .6299787005]])
+_OK_K = np.array([[.2104542553, .7936177850, -.0040720468],
+                  [1.9779984951, -2.4285922050, .4505937099],
+                  [.0259040371, .7827717662, -.8086757660]])
+
+
+def oklab(rgb):
+    """(..., 3) sRGB 0..255 -> Oklab x100."""
+    return np.cbrt(_lin(np.asarray(rgb, float)) @ _OK_M.T) @ _OK_K.T * 100
+
+
+def oklab_to_rgb(lab):
+    lms = (np.asarray(lab, float) / 100) @ np.linalg.inv(_OK_K).T
+    lin = np.clip(lms ** 3 @ np.linalg.inv(_OK_M).T, 0, 1)
+    c = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * lin ** (1 / 2.4) - 0.055)
+    return np.clip(c * 255.0, 0, 255)
+
+
+def quantize_paints(images, rects, ids, cfg=DEFAULT, key=None, target=None, tries=3):
+    """Every paint of a shared page reduced with ONE index map.
+
+    `images` holds one picture per paint (same texels, another palette). The
+    bake keys CLUT entries on paint 0 and gives paint k the colour image k
+    has on those texels, so each texture-id row gets <= cfg.colours JOINT
+    entries: k-means over all the paints of a texel together, in Oklab, with
+    free centroids (not snapped to colours the page already has). Each
+    paint's entry is snapped to 5-bit steps and kept off (0,0,0); entries
+    stay distinct in paint 0 so no two merge in the bake. A row whose texels
+    already fit is left exactly as it is.
+
+    `key`: bool mask of transparent texels. They become exact (0,0,0) in
+    every paint (CLUT 0x0000) and take one entry of their row.
+    `target`: optional (h, w, paints*3) Oklab picture to fit instead of the
+    images (a denoised page).
+    """
+    arr = np.stack([np.array(i.convert("RGB")) for i in images])     # n,h,w,3
+    n = len(images)
+    feat = oklab(arr).transpose(1, 2, 0, 3).reshape(arr.shape[1], arr.shape[2], n * 3)
+    tgt = feat if target is None else target
+    key = np.zeros(arr.shape[1:3], bool) if key is None else key
+    out = arr.copy()
+    for gid in sorted(set(ids)):
+        m = np.zeros(key.shape, bool)
+        for (x, y, w, h), g in zip(rects, ids):
+            if g == gid:
+                m[y:y + h, x:x + w] = True
+        clear, live = m & key, m & ~key
+        out[:, clear] = 0
+        if not live.any():
+            continue
+        k = cfg.colours - (1 if clear.any() else 0)
+        u = np.unique(arr[:, live].transpose(1, 0, 2).reshape(-1, n * 3), axis=0)
+        if target is None and len(u) <= k and len(np.unique(u[:, :3], axis=0)) == len(u):
+            continue
+        X = tgt[live]
+        uq, inv, cnt = np.unique(X.round(2), axis=0, return_inverse=True, return_counts=True)
+        if len(uq) <= k:
+            cent = uq
+        else:
+            cent = min((_kmeans(uq, cnt.astype(float), k, cfg.iters, cfg.seed + t)
+                        for t in range(tries)), key=lambda ce: ce[1])[0]
+        rgb = np.clip(np.round(oklab_to_rgb(cent.reshape(-1, n, 3)) / 8.0) * 8, 8, 248)
+        rgb = rgb[np.sort(np.unique(rgb[:, 0], axis=0, return_index=True)[1])]
+        pf = oklab(rgb).reshape(len(rgb), n * 3)
+        pick = ((uq[:, None, :] - pf[None]) ** 2).sum(-1).argmin(1)[inv.ravel()]
+        out[:, live] = rgb[pick].transpose(1, 0, 2).astype(np.uint8)
+    return [Image.fromarray(o) for o in out]
+
+
 # --------------------------------------------------------------------------- scoring
 def score(orig, quant, rects):
     """Perceptual error over the panels: mean and 95th percentile delta-E, each

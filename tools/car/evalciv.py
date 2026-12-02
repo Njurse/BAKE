@@ -14,7 +14,7 @@ view = output vs the original seen through a [1 2 1] tent (what the PC
 game's bilinear filter shows), mean / p95 / % of texels over 5.
 
     python evalciv.py                       # table to stdout
-    python evalciv.py --out DIR --tag base  # + DIR/<tag>_<level>_p<page>_paint<k>.png
+    python evalciv.py --out DIR --tag base  # + DIR/<tag>_<level>_<kind>_p<page>_paint<k>.png
 """
 
 import argparse
@@ -145,9 +145,9 @@ def run(levels_dir, out=None, tag="run", only=None):
                     os.makedirs(out, exist_ok=True)
                     for k in sorted({0, min(2, len(outs) - 1)}):
                         outs[k].convert("RGB").save(os.path.join(
-                            out, "%s_%s_p%d_paint%d.png" % (tag, lname, p, k)))
+                            out, "%s_%s_%s_p%d_paint%d.png" % (tag, lname, kind, p, k)))
                         raws[k].convert("RGB").save(os.path.join(
-                            out, "orig_%s_p%d_paint%d.png" % (lname, p, k)))
+                            out, "orig_%s_%s_p%d_paint%d.png" % (lname, kind, p, k)))
     return rows
 
 

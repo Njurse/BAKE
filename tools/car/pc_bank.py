@@ -399,7 +399,23 @@ def _kmeans(X, k, seeds):
     return cent
 
 
+CIV_JOINT = False  # civ paints: joint Oklab k-means (pc_colour.quantize_paints);
+                   # False = the old index-snapping reduction below
+
+
 def civ_variant_images(blob, off, pals, variants, rects, rid):
+    if CIV_JOINT:
+        import numpy as np
+        raws = [pcx.decode8(blob, off, pals[v % 30]).convert("RGB") for v in variants]
+        # the declared key ("transparent": "000000") is a texel black in EVERY
+        # paint; black in only some paints is a real dark colour
+        key = np.all([(np.array(r) == 0).all(-1) for r in raws], 0)
+        return pc_colour.quantize_paints([_opaque(r) for r in raws], rects, rid,
+                                         COLOUR, key=key)
+    return _civ_variant_images_indexed(blob, off, pals, variants, rects, rid)
+
+
+def _civ_variant_images_indexed(blob, off, pals, variants, rects, rid):
     """One image per paint, sharing ONE index structure (no smoothing).
 
     The bake gives paint k a colour per CLUT index, so every paint uses the same

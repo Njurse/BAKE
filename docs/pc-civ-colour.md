@@ -95,3 +95,54 @@ busiest rect keeps a solo row. The second test fails on the old code.
 
 evalciv: identical to step a on every page (civ pages re-run, same numbers), so no screenshot.
 Pinning protected **colours** (transparent key, lamps) belongs to the reduction itself (step d).
+## d. Joint Oklab k-means across the paints (`CIV_JOINT`, default off)
+
+New `pc_colour.quantize_paints(images, rects, ids, cfg, key=None, target=None)`, used by
+`pc_bank.civ_variant_images` when `pc_bank.CIV_JOINT` is true. The old reduction is still
+there as `_civ_variant_images_indexed`.
+
+- One index map for all six paints. Each texture-id row gets at most 16 **joint** entries: a
+  k-means over every paint of a texel together in Oklab (best of 3 seeds, count-weighted over
+  the unique joint colours). Centroids are free; they are not snapped to colours the page
+  already has, which is what used to collapse entries (9 to 14 of 16 used) and broke Newcastle's
+  1:1.
+- Each paint's entry is snapped to 5-bit steps in 8..248. Nothing opaque can land on 0x0000; the
+  darkest is (8,8,8) = 0x0421, the same floor fourbpp uses.
+- The entries are distinct in paint 0, so the bake cannot merge two of them.
+- Transparent key: the civ pages declare `"transparent": "000000"`. A texel black in **every**
+  paint becomes exact (0,0,0) in every paint (CLUT 0x0000) and takes one entry of its row. Black
+  in only some paints is a real dark colour and stays opaque. Measured: 0 key texels on Miami
+  64/65 and NC 9/10, so this is plumbing for other pages. The PC banks' handling.json declares no
+  `protect`/`paint_body`; the paints are images, and they are the joint feature. So the key is
+  the only pin handling.json provides here.
+- A row whose texels already fit is kept exactly.
+- New test `tools/car/test_pc_colour_paints.py` (3 tests): rows fit and paints map 1:1, key to
+  black and nothing else to black, a fitting row is kept exactly.
+- evalciv now puts the kind in output file names. Before this, civ and cop page 64 overwrote
+  each other's PNG.
+
+Flag on, fitting the raw pages:
+
+| d flag on level | kind | page | rects/rows | px | blur | view | view p95 | view >5 | cols<=16 | 1:1 paints |
+|---|---|---|---|---|---|---|---|---|---|---|
+| miami | civ | 64 | 27/27 | 3.73 | 2.56 | 6.11 | 19.82 | 40.5% | yes | yes |
+| miami | civ | 65 | 24/24 | 4.43 | 2.77 | 7.38 | 22.13 | 48.9% | yes | yes |
+| nc | civ | 9 | 25/25 | 3.64 | 2.49 | 6.38 | 22.43 | 39.7% | yes | yes |
+| nc | civ | 10 | 20/20 | 3.85 | 2.60 | 7.39 | 22.34 | 49.4% | yes | yes |
+
+Against step a: px and blur roughly halve on every civ page, and Newcastle 9/10 go from 1:1 NO to
+yes. **view gets worse** (Miami 64: 5.28 to 6.11; NC 10: 6.07 to 7.39). The joint palette
+faithfully reproduces the source's index-dither noise in glass, lamps and grilles, which the old
+code partly smoothed away. That fails the gate (no regression in any column on any page), so
+`CIV_JOINT` ships **off** in this commit, and default output is unchanged (evalciv identical to
+step a).
+
+For the record, the same joint k-means fitted to the old code's own lowpass (noise > 40 Lab,
+two box passes) was better on blur and view everywhere but still 0.15 / 0.09 worse on px for
+Miami 64 / NC 9. A tent-filtered target passed every column on every page (step f).
+
+Screenshot (original | a baseline | d flag on, paints 0 and 2):
+`tmp\colorcomp\out\steps\step_d_joint_flag_on_miami_civ_p64.png`,
+`tmp\colorcomp\out\steps\step_d_joint_flag_on_nc_civ_p9.png`.
+Flag on looks almost like the original, noise included. No black crush, and lamps and badges are
+intact.
