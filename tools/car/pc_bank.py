@@ -395,7 +395,8 @@ def _kmeans(X, k, seeds):
 
 CIV_JOINT = True   # civ paints: joint Oklab k-means (pc_colour.quantize_paints);
                    # False = the old index-snapping reduction below
-CIV_DENOISE = (10.0, 40.0)  # soften_paints noise ramp (Oklab x100); None = fit the raw page
+CIV_DENOISE = None  # (t0, t1) = fit soften_paints' target instead of the page; off:
+                    # it raised px on every civ page (docs/pc-civ-colour.md, g)
 
 
 def civ_variant_images(blob, off, pals, variants, rects, rid):
