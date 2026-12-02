@@ -28,8 +28,21 @@ PORTRAIT_RASTER_EXTS = (".png", ".tga", ".bmp")
 
 CAR_KEYS = {
     "clean", "damaged", "low", "atlas", "textures", "wheels",
-    "sounds", "palette", "remap", "portrait",
+    "sounds", "palette", "remap", "portrait", "display_name",
 }
+DISPLAY_NAME_MAX = 31      # the in-game menu rows are short; the lump carries it as-is
+
+
+def display_name(where, field, value):
+    """An optional menu label: a short printable ASCII string, "" when absent."""
+    if value is None:
+        return ""
+    if (not isinstance(value, str) or not value.strip()
+            or len(value) > DISPLAY_NAME_MAX
+            or not all(32 <= ord(c) < 127 for c in value)):
+        _fail(where, field, "%r is not a 1..%d character printable ASCII label"
+              % (value, DISPLAY_NAME_MAX))
+    return value.strip()
 # A car's sounds: three samples (engine, idle, horn-or-siren) plus the knobs
 # the bake applies to them. Every sample can be a bare path - the short form
 # almost every bank uses - or an object carrying that path as `wav` plus its own
@@ -537,6 +550,7 @@ class Car(object):
         self.path = path
         self.base = base
         where = "%s: %s" % (path, label)
+        self.display_name = display_name(where, "display_name", data.get("display_name"))
         self.clean = self._file(where, "clean", data.get("clean"), required=True)
         self.damaged = self._file(where, "damaged", data.get("damaged"))
         self.low = self._file(where, "low", data.get("low"))
@@ -1324,6 +1338,7 @@ class Bank(object):
         # None: the bake keeps its Driver 1 default (2048/3000). A Driver 2
         # export sets 1, because those OBJs are already engine units.
         self.obj_scale = None
+        self.display_name = ""      # the pack's menu label; "" = the bank's own name
 
         if not self.declared:
             return
@@ -1337,7 +1352,9 @@ class Bank(object):
         _check_keys(where, "declare", decl,
                     {"schema", "name", "donor", "order", "cars",
                      "palette_from_pages", "clut_rows", "scale",
-                     "auto_textures", "police_voices"}, "declare")
+                     "auto_textures", "police_voices", "display_name"}, "declare")
+        self.display_name = display_name(where, "declare.display_name",
+                                         decl.get("display_name"))
 
         if "scale" in decl:
             self.obj_scale = _bake_scale(where, "declare.scale", decl.get("scale"))

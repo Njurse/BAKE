@@ -1,0 +1,19 @@
+{
+  "_doc": "Menu labels the importers write into bank.json (declare.display_name for the pack, display_name in each car's handling.json). Sections: driver2 (exportd2 / make_new_bank / --rebuild-bank, keyed by the bank's city name; cars keyed by the model number), driver1 (the same exporter on a retail Driver 1 level), driver1_beta (exportd2 on BETAMIAMI), driver1_pc (pc_bank, cars keyed by the PC model name). A pack or car with an empty label, or a label equal to its own name, writes nothing and the game keeps its fallback (the bank name, '<bank> model <n>'). Edit, then re-run the importer.",
+  "driver2": {
+    "CHICAGO": {"pack": "CHICAGO", "cars": {}},
+    "HAVANA": {"pack": "HAVANA", "cars": {}},
+    "VEGAS": {"pack": "VEGAS", "cars": {}},
+    "RIO": {"pack": "RIO", "cars": {}}
+  },
+  "driver1": {},
+  "driver1_beta": {
+    "BETAMIAMI": {"pack": "BETAMIAMI", "cars": {}}
+  },
+  "driver1_pc": {
+    "PC CARS 1": {"pack": "PC CARS 1", "cars": {}},
+    "PC CARS 2": {"pack": "PC CARS 2", "cars": {}},
+    "PC TRAFFIC": {"pack": "PC TRAFFIC", "cars": {}},
+    "PC NEWCASTLE": {"pack": "PC NEWCASTLE", "cars": {}}
+  }
+}

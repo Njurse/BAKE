@@ -710,3 +710,15 @@ Name each Blender material after the texture page it paints on: `PAGE_10` (also 
 
 Stock Driver 2 exports keep `set<S>_id<T>` (optional `_ft` for flat-textured) and `flat` (untextured). `--default-page set:id` still maps any other name.
 
+## Display names (menu labels)
+
+Both are optional; a bank without them loads and bakes exactly as before.
+
+| field | where | meaning |
+| --- | --- | --- |
+| `declare.display_name` | `bank.json` | the pack's menu label (1..31 printable ASCII characters). Absent: the bank's own name (`declare.name`) |
+| `display_name` | the car, in `cars/<id>/handling.json` (or inline under `declare.cars.<id>`) | the car's menu label, same rules. Absent: `<bank> model <n>` |
+
+The bake writes them as `LUMP_DISPLAY_NAMES` (type **209**; 200..208 are the other JERICHO lumps): the pack name as a NUL-terminated string, then one NUL-terminated string per model slot from 0 (empty = none). It is written only when a label exists, and an engine that does not know type 209 skips the segment. `LUMP_MODELNAMES` is untouched: the engine matches its strings by name, so it cannot carry a second one per slot. The in-game car picker shows a label once the bank is loaded; `cities.ini` names still win for manual rows.
+
+The importers fill these in from `tools/car/display_names.json` (sections `driver2`, `driver1`, `driver1_beta`, `driver1_pc`; read by `displaynames.py`), so edit that list and re-run the importer. The shipped list changes nothing: empty labels, and pack names equal to the bank's own name, write no field.

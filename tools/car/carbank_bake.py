@@ -459,6 +459,14 @@ def build_manifest(bank, out_dir, scale, blocks_dir, default_page=None, flip_y=F
     manifest["bank_order"] = [{"slot": slot, "car": carname}
                                 for slot, carname in bank.order]
 
+    # optional menu labels (LUMP_DISPLAY_NAMES); absent = the engine's fallbacks
+    labels = {str(slot): bank.cars[carname].display_name
+              for slot, carname in bank.order if bank.cars[carname].display_name}
+    if bank.display_name or labels:
+        manifest["display_names"] = {"pack": bank.display_name, "cars": labels}
+    else:
+        manifest.pop("display_names", None)
+
     os.makedirs(blocks_dir, exist_ok=True)
 
     by_car = {}

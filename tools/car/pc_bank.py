@@ -621,6 +621,8 @@ def write_bank(out_dir, name, models, info, ctx, assets_dir):
     for fn in SOUND_FILES:
         shutil.copy(os.path.join(assets_dir, "_sounds", fn), snd)
 
+    import displaynames
+    pc_pack, pc_labels = displaynames.lookup("driver1_pc", name)
     next_set = 1
     set_of = {}                 # (folder, tuple(names)) -> set id
     order, cars = [], {}
@@ -683,6 +685,8 @@ def write_bank(out_dir, name, models, info, ctx, assets_dir):
                               "loop": False, "rate": 11025}
         h = {"model": slot, "clean": i["obj"], "textures": textures,
              "sounds": sounds, "handling": handling}
+        if pc_labels.get(mname):
+            h["display_name"] = pc_labels[mname]
         if first:
             # one wheel set for the whole bank: a page of its own (magenta
             # backdrop, keyed out) that the three sprites are composited into
@@ -713,6 +717,8 @@ def write_bank(out_dir, name, models, info, ctx, assets_dir):
                     "order": order, "palette_from_pages": True,
                     "auto_textures": True, "cars": cars},
     }
+    if pc_pack:
+        bank["declare"]["display_name"] = pc_pack
     json.dump(bank, open(os.path.join(out_dir, "bank.json"), "w"), indent=2)
 
 

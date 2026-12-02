@@ -151,6 +151,12 @@ LUMP_CAR_VOICE = 207
 # the baked models and pages so an imported car dents its OWN polys onto its OWN
 # damage art instead of using the host city's table for the same model number.
 LUMP_CAR_DENTING = 208
+# JERICHO: menu labels. NUL-terminated pack name (empty = none), then one
+# NUL-terminated label per model slot 0..N-1 (empty = none). Written only when
+# the bank declares a display_name; an engine that predates it skips the segment.
+# 208 is LUMP_CAR_DENTING, so this is 209. (LUMP_MODELNAMES stays as it is: the
+# engine matches its strings by name, so it cannot carry a second string per slot.)
+LUMP_DISPLAY_NAMES = 209
 LIGHTS_VERSION = 1
 LIGHT_BYTES = 12             # i16 x y z, u8 r g b phase flags size
 SOUND_SAMPLES = 3            # engine, idle, then the horn/siren
@@ -1211,6 +1217,9 @@ def write_bank_json(city_dir, city, cars, included_sets, bank_order, lev_name,
     level has one set for all of them (a bank that names a set per car declares
     each on its own car, see carbank_bake.wheel_specs)."""
     decl_cars = {}
+    import displaynames
+    pack_label, car_labels = displaynames.lookup(
+        displaynames.section_for(source, name or city), name or city)
     for c in cars:
         entry = {}
         for v in ("clean", "damaged", "low"):
@@ -1290,6 +1299,9 @@ def write_bank_json(city_dir, city, cars, included_sets, bank_order, lev_name,
         for k in ("note", "raw"):
             if k in old:
                 doc_car[k] = old[k]
+        label = car_labels.get(str(c["model"])) or car_labels.get(str(c["id"]))
+        if label:
+            doc_car["display_name"] = label
         _write_json(hpath, doc_car)
         decl_cars[c["id"]] = "cars/%s/handling.json" % c["id"]
     name = (name or city).upper()
@@ -1319,6 +1331,8 @@ def write_bank_json(city_dir, city, cars, included_sets, bank_order, lev_name,
             "cars": decl_cars,
         },
     }
+    if pack_label:
+        doc["declare"]["display_name"] = pack_label
     _write_json(os.path.join(city_dir, "bank.json"), doc)
 
 
@@ -2303,6 +2317,24 @@ def build_voice_body(order, cars):
     return bytes(voices) + bytes(3)
 
 
+def build_display_body(manifest):
+    """LUMP_DISPLAY_NAMES, or None when the bank declares no display_name."""
+    dn = manifest.get("display_names") or {}
+    cars = {int(k): v for k, v in (dn.get("cars") or {}).items() if v}
+    if not dn.get("pack") and not cars:
+        return None
+    top = max(cars) + 1 if cars else 0
+    enc = lambda s: (s or "").encode("ascii", "replace") + b"\0"
+    return enc(dn.get("pack")) + b"".join(enc(cars.get(i)) for i in range(top))
+
+
+def parse_display_body(body):
+    """(pack, {slot: label}) from a LUMP_DISPLAY_NAMES body."""
+    parts = body.split(b"\0")[:-1] if body.endswith(b"\0") else body.split(b"\0")
+    names = [p.decode("ascii", "replace") for p in parts]
+    return (names[0] if names else ""), {i: n for i, n in enumerate(names[1:]) if n}
+
+
 def _voice_label(value):
     """A LUMP_CAR_VOICE byte in words, for the bake report."""
     if value == bankjson.POLICE_VOICE_HOST:
@@ -2567,7 +2599,7 @@ def assemble_bank(models_body, texinfo_body, pallet_body, page_blobs,
                   wheels_body=None, sounds_body=None, sirens_body=None,
                   wheels2_body=None, police_voices_body=None,
                   drive_body=None, lights_body=None, voice_body=None,
-                  dent_body=None):
+                  dent_body=None, display_body=None):
     """A loadable car-data bank: header, table, DATA1, sector-aligned pages."""
     seg = bytearray()
 
@@ -2595,6 +2627,8 @@ def assemble_bank(models_body, texinfo_body, pallet_body, page_blobs,
         add(LUMP_CAR_VOICE, voice_body)
     if dent_body:
         add(LUMP_CAR_DENTING, dent_body)
+    if display_body:
+        add(LUMP_DISPLAY_NAMES, display_body)
     add(LUMP_TEXTUREINFO, texinfo_body)
     add(LUMP_PALLET, pallet_body)
     if texture_names_body:
@@ -2930,7 +2964,8 @@ def build_bank(manifest, manifest_path, out_dir, order_path):
                               wheels2_body=wheels2_body,
                               police_voices_body=police_voices_body,
                               drive_body=drive_body, lights_body=lights_body,
-                              voice_body=voice_body, dent_body=dent_body)
+                              voice_body=voice_body, dent_body=dent_body,
+                              display_body=build_display_body(manifest))
 
     lev_path = os.path.join(out_dir, "%s.LEV" % city)
     with open(lev_path, "wb") as f:
