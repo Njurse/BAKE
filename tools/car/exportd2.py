@@ -725,10 +725,15 @@ def d1_cosmetics(lev_path, blob, city, slots, warnings, donor_levels=None,
                                                      drec["sA"][5])
         centres = wheelgeom.placement_from_donor(model.vertices, donor_bb[di],
                                                  dcentres, cosmetics1.SCALE)
+        zv = [v[2] for v in model.vertices]
+        centres = cosmetics1.tweak_centres(city, dst, centres,
+                                           (max(zv) - min(zv)) * cosmetics1.SCALE, src,
+                                           model=model)
         out[src] = cosmetics1.build_record(
             model.vertices, cosmetics1.SCALE, centres,
             cosmetics1._wheel_radius(wheel, cosmetics1.SCALE), drec,
-            donor_bb[di], model_id=src, is_cop=dst in cop_dest)
+            donor_bb[di], model_id=src, is_cop=dst in cop_dest,
+            body_on_wheels=True)
     return out
 
 

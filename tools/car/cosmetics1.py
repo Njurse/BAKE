@@ -40,10 +40,124 @@ import lev1
 import d1pool        # noqa: E402
 import scalemodels  # noqa: E402
 import wheelgeom   # noqa: E402
+import archwheels  # noqa: E402
 
 SCALE = float(scalemodels.D2_CELL_SIZE) / scalemodels.D1_CELL_SIZE   # 0.68267
 D1_CITIES = ("MIAMI", "FRISCO", "LA", "NEWYORK", "NEWCASTLE", "IVIEW", "TRAIN",
              "BETAMIAMI")
+
+# The bake ESTIMATES wheel placement (Driver 1's cars carry no wheel table): the
+# axles are re-proportioned from the nearest Driver 2 car. Per-car corrections from
+# play-testing, keyed (city, destination model number as the game shows it):
+#   LONGER  - wheelbase scaled up about the car's middle (was too short)
+#   BACK    - both axles moved toward the tail by this share of body length
+WHEELBASE_LONGER = {("FRISCO", 4): 1.10, ("FRISCO", 9): 1.10, ("FRISCO", 10): 1.10,
+                    ("LA", 2): 1.10, ("LA", 4): 1.10, ("LA", 10): 1.10,
+                    ("NEWYORK", 2): 1.10, ("NEWCASTLE", 1): 1.10,
+                    ("NEWCASTLE", 2): 1.10, ("NEWCASTLE", 3): 1.10}
+WHEELS_BACK = {("FRISCO", 8): 0.04, ("LA", 1): 0.04, ("NEWYORK", 3): 0.04,
+               ("NEWYORK", 8): 0.04, ("NEWYORK", 9): 0.04, ("NEWYORK", 10): 0.04}
+
+
+# REAL wheel positions, read from the PS1 executable's car table (RAM 0x80085418, 48
+# records, stride 100 bytes, wheelDisp first). Value: (|x|, z of the +z axle, z of the -z
+# axle) in Driver 1 units. The table is 8 slots per city for the first four cities, with
+# the cop at slot 5, so slot = city*8 + the D1 model number. Cities after that, and models
+# 8 and 9, do not line up with confidence and keep the estimate. LA keeps only models 0
+# and 5: its records for models 1 and 2 are the unused-model filler, and the lights/length
+# ratio for 6 and 7 is out of family, so that block is not trusted past the cop.
+REAL_WHEELS = {
+    ("MIAMI", 0): (190, 310, -290),
+    ("MIAMI", 1): (200, 340, -310),
+    ("MIAMI", 2): (200, 300, -290),
+    ("MIAMI", 5): (186, 350, -265),
+    ("MIAMI", 6): (200, 325, -280),
+    ("MIAMI", 7): (200, 325, -270),
+    ("FRISCO", 0): (180, 330, -260),
+    ("FRISCO", 1): (170, 320, -290),
+    ("FRISCO", 2): (190, 360, -270),
+    ("FRISCO", 5): (186, 350, -265),
+    ("FRISCO", 6): (180, 325, -260),
+    ("FRISCO", 7): (185, 280, -290),
+    ("LA", 0): (190, 310, -290),
+    ("LA", 5): (186, 350, -265),
+    ("NEWYORK", 0): (190, 310, -290),
+    ("NEWYORK", 1): (190, 310, -290),
+    ("NEWYORK", 2): (170, 310, -290),
+    ("NEWYORK", 5): (186, 350, -265),
+    ("NEWYORK", 6): (200, 325, -280),
+    ("NEWYORK", 7): (170, 310, -235),
+}
+
+
+def real_centres(city, src_m, centres):
+    """The measured axles for (city, source model), or None."""
+    got = REAL_WHEELS.get((city, src_m))
+    if got is None:
+        return None
+    x, zp, zn = got
+    zm = sum(c[2] for c in centres) / len(centres)
+    return [(math.copysign(x * SCALE, cx), cy, (zp if cz > zm else zn) * SCALE)
+            for cx, cy, cz in centres]
+
+
+# Where each car's wheels came from, for the sidecar and the reports:
+# {city: {dst_model: "arch" | "estimate"}} and the measurement behind an "arch".
+WHEEL_SOURCE = {}
+ARCH_LOG = {}
+
+
+def arch_centres(model, centres):
+    """The four wheel centres measured from the body's own wheel arches, or None.
+
+    z is the centre of each arch notch (front is -z), x puts the tyre's outer face
+    just inside the body at the arch (archwheels.centre_x). The height is the
+    estimate's: the arches say nothing reliable about ride height.
+    """
+    verts = [(x * SCALE, y * SCALE, z * SCALE) for x, y, z in model.vertices]
+    arch = archwheels.find_arches(verts, model.polys)
+    if arch is None:
+        return None
+    cx = archwheels.centre_x(arch["hw_arch"])
+    # Never leave a tyre buried in (or flush with) a solid side panel over its axle: its
+    # outer face goes SKIN_CLEAR beyond that panel (archwheels.skin_x).
+    for c in centres:
+        if c[0] > 0:
+            sk = archwheels.skin_x(verts, model.polys, max(abs(v[0]) for v in verts),
+                                   arch["front_z"] if c[2] < sum(q[2] for q in centres) / 4.0
+                                   else arch["rear_z"], c[1])
+            if sk is not None:
+                cx = max(cx, sk + archwheels.SKIN_CLEAR - archwheels.TYRE_HALF)
+    zm = sum(c[2] for c in centres) / len(centres)
+    out = [(math.copysign(cx, x), y, arch["front_z"] if z < zm else arch["rear_z"])
+           for x, y, z in centres]
+    arch["centre_x"] = cx
+    return out, arch
+
+
+def tweak_centres(city, dst_m, centres, length, src_m=None, model=None):
+    """The wheel centres for one car. Front is -z.
+
+    Measured from the body's wheel arches whenever they can be (archwheels); only a
+    body whose arches are ambiguous keeps the older estimate - the real PS1 table
+    where the record is known to belong to the car, else the Driver 2 donor's
+    proportions with the per-car play-test corrections above.
+    """
+    if model is not None:
+        got = arch_centres(model, centres)
+        if got is not None:
+            WHEEL_SOURCE.setdefault(city, {})[dst_m] = "arch"
+            ARCH_LOG[(city, src_m)] = got[1]
+            return got[0]
+    WHEEL_SOURCE.setdefault(city, {})[dst_m] = "estimate"
+    real = real_centres(city, src_m, centres)
+    if real is not None:
+        return real
+    zm = sum(c[2] for c in centres) / len(centres)
+    f = WHEELBASE_LONGER.get((city, dst_m), 1.0)
+    dz = WHEELS_BACK.get((city, dst_m), 0.0) * length
+    return [(x, y, zm + (z - zm) * f + dz) for x, y, z in centres]
+
 
 RECORD_SIZE = 236
 LCF_TABLE = 52          # 13 int32 offsets, then the records
@@ -130,7 +244,7 @@ def halves_from_bbox(bb):
 
 
 def build_record(verts, scale, centres, radius, donor, donor_bbox, model_id=None,
-                 is_cop=False):
+                 is_cop=False, body_on_wheels=False):
     """One car's CAR_COSMETICS.
 
     `verts` is the car's own (unscaled) vertices, `scale` the bake scale,
@@ -180,7 +294,13 @@ def build_record(verts, scale, centres, radius, donor, donor_bbox, model_id=None
     # origin on all 29 transplanted cars.
     # x is forced to 0: a lateral COG is a permanent sideways weight bias (a pull).
     _cog = scaled(donor["cog"])
-    struct.pack_into("<3h", out, 220, 0, _cog[1], _cog[2])
+    # body_on_wheels (D1 cars): the engine draws the body at pos + cog, while the wheels
+    # are drawn from wheelDisp alone, so a non-zero cog.z slides the BODY along the
+    # wheels by exactly that much (cars.c DrawCarObject vs DrawCarWheels). Donor 12
+    # carries cog.z -19, which put every arch 19 units ahead of its wheel (wheel on
+    # the REAR edge of the notch). The wheels are measured from the body's own arches,
+    # so the body must not be shifted against them: cog.z is 0.
+    struct.pack_into("<3h", out, 220, 0, _cog[1], 0 if body_on_wheels else _cog[2])
     # cPoints[12]: the collision hull, from the car's own footprint - three heights
     # (ground, belt, roof) by the four corners, in Driver 2's own order (low front,
     # low rear, mid front, high front, high rear, mid rear).
@@ -278,9 +398,16 @@ def records_for_city(levels_dir, city, donor_recs, donor_bb, wheel_model,
         # A cop gets a lightbar measured from its own roof. The bake marks the
         # same dest slots as siren cars (COP_DEST_MODELS -> LUMP_CAR_SIRENS), so
         # the bar the engine flashes and the bar we measured belong to one car.
+        zv = [v[2] for v in model.vertices]
+        centres = tweak_centres(city, dst_m, centres, (max(zv) - min(zv)) * SCALE,
+                                src_m, model=model)
+        _z = sorted(c[2] for c in centres)
+        wheelbase = _z[-1] - _z[0]
+        track = (max(c[0] for c in centres) - min(c[0] for c in centres)) / 2.0
         rec = build_record(model.vertices, SCALE, centres,
                            _wheel_radius(wheel_model, SCALE), drec, donor_bb[di],
-                           model_id=src_m, is_cop=dst_m in cop_dest)
+                           model_id=src_m, is_cop=dst_m in cop_dest,
+                           body_on_wheels=True)
         remapped[dst_m] = (dst_m, rec, di, wheelbase, track)
         SLOT_MAP[city].append([src_m, dst_m])
     # Bonus cars (the red Buick in Beta Miami): the same record rules as any other
@@ -301,7 +428,8 @@ def records_for_city(levels_dir, city, donor_recs, donor_bb, wheel_model,
         zs = sorted(c[2] for c in centres)
         track = (max(c[0] for c in centres) - min(c[0] for c in centres)) / 2.0
         rec = build_record(verts, SCALE, centres, _wheel_radius(wheel_model, SCALE),
-                           drec, donor_bb[di], model_id=None, is_cop=False)
+                           drec, donor_bb[di], model_id=None, is_cop=False,
+                           body_on_wheels=True)
         remapped[dest] = (dest, rec, di, zs[-1] - zs[0], track)
         SLOT_MAP[city].append([-1, dest])
     for gap in bake.D2_GAP_MODELS:
@@ -315,7 +443,7 @@ def _wheel_radius(wheel_model, scale):
     """The shared D1 wheel's radius at the bake scale - the axle HEIGHT."""
     wy = [v[1] for v in wheel_model.vertices]
     wz = [v[2] for v in wheel_model.vertices]
-    return max(max(wy) - min(wy), max(wz) - min(wz)) / 2.0 * scale
+    return max(max(wy) - min(wy), max(wz) - min(wz)) / 2.0 * scale * d1pool.WHEEL_SIZE
 
 
 def build_records(levels_dir, donor_city, cities=None, show=True, donor_dir=None):
@@ -568,7 +696,8 @@ def write_city_sidecar(out_dir, city, got, donor_city, fallback):
             continue
         _rec, di, wb, track = ent
         doc["slots"].append({"slot": slot, "source": "derived", "donor": di,
-                             "wheelbase": round(wb, 1), "track": round(track, 1)})
+                             "wheelbase": round(wb, 1), "track": round(track, 1),
+                             "wheels": WHEEL_SOURCE.get(city, {}).get(slot, "estimate")})
     with open(os.path.join(out_dir, city + ".cosmetics.json"), "w") as f:
         json.dump(doc, f, indent=1)
     return doc

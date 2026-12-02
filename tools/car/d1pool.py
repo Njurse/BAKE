@@ -32,6 +32,7 @@ import lev1  # noqa: E402
 D1_CELL_SIZE = 3000
 D2_CELL_SIZE = 2048
 SCALE = float(D2_CELL_SIZE) / D1_CELL_SIZE      # 0.68267 - see docs/DRIVER1.md §8
+WHEEL_SIZE = 1.0        # PS1 wheel size test: the shared wheel model and its radius (axle height) scale by this
 
 # A D1 traffic car is ~370..460 x ~220..300 x ~940..1202 raw units. Anything
 # much smaller is not a car (CREDITS model 0 is 52x49x48).

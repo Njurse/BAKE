@@ -762,7 +762,7 @@ def collect_wheels(levels_dir, city=None):
         level, slot, model = picked
         geom = wheels1.wheel_record(level, slot, name, model)
         geom["sources"] = [[level, slot]]
-        geom["scale"] = d1pool.SCALE
+        geom["scale"] = d1pool.SCALE * d1pool.WHEEL_SIZE
         out.append({"level": level, "slot": slot, "name": name, "geom": geom})
 
     return out
