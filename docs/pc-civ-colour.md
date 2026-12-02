@@ -7,10 +7,11 @@ Newcastle `NC_01.lev`); no bake is involved.
 Units are Oklab x100 (about 1 = a just-visible step):
 
 - **px**: each texel against the original art.
-- **blur**: both images 2x2 box-blurred first, so a dither counts as the colour it averages to.
+- **blur**: both images blurred first, so a dither counts as the colour it averages to. Steps a-f
+  used a 2x2 box decimation; from step g it is a gaussian of sigma 1 texel over every texel.
 - **view**: the output against the original seen through a [1 2 1] tent, which is roughly what
-  the PC game's bilinear filter showed. This is the "is it watchable" number. It favours a smooth
-  output by construction, so read it next to px and blur.
+  the PC game's bilinear filter showed. An exact copy of the original scores about 5.8 on the civ
+  pages, so view rewards blurring the art. From step g it is reported only; px and blur gate.
 - **cols<=16**: every texture-id row of paint 0 has at most 16 colours.
 - **1:1 paints**: on civ pages, each paint-0 colour in a row maps to exactly one colour in every
   other paint. The bake keys CLUT entries on the paint-0 page, so a NO here means two entries
@@ -95,7 +96,7 @@ busiest rect keeps a solo row. The second test fails on the old code.
 
 evalciv: identical to step a on every page (civ pages re-run, same numbers), so no screenshot.
 Pinning protected **colours** (transparent key, lamps) belongs to the reduction itself (step d).
-## d. Joint Oklab k-means across the paints (`CIV_JOINT`, default off)
+## d. Joint Oklab k-means across the paints (`CIV_JOINT`, off in this step; on from step f)
 
 New `pc_colour.quantize_paints(images, rects, ids, cfg, key=None, target=None)`, used by
 `pc_bank.civ_variant_images` when `pc_bank.CIV_JOINT` is true. The old reduction is still
@@ -234,3 +235,67 @@ report (47: D2 donor slots, sound levelling). Against that report, the bake warn
 by 2 more informational "new leftover island" texture moves (1730 to 1732), and there are 177
 palette records against 167 (the civ rows no longer collapse entries). The bank was not installed
 or launched.
+
+## g. Gate on px; denoise off; mean-distance fit; salience
+
+Bake Lenny's review: the civ source rects have about 96 colours each (median) against 16 in the
+format, and on Miami 64 a 5-bit snap alone costs px 0.8, 16 colours per paint with no 1:1
+constraint 2.4, and shared 1:1 about 3.7. Step f was at 6.52 because it was tuned on view, and
+view scores an exact copy at 5.84. Floyd-Steinberg made px worse (7.12). Four commits:
+
+1. **evalciv gate.** blur is now a sigma-1 gaussian. `--gate BASE.json` exits 1 if px or blur is
+   more than 0.02 worse than a saved `--json` run on any page, a row goes over 16 colours, or 1:1
+   paints break. view is printed and never gates.
+2. **`CIV_DENOISE = None`.** No soft-tent ramp lowers px on any civ page. On the plain joint fit,
+   Miami 64 / 65 / NC 9 / 10 px is 3.73 / 4.43 / 3.64 / 3.85 with denoise off, 4.68 / 5.83 /
+   5.03 / 5.24 at 40-80, 4.17 / 5.03 / 4.37 / 4.50 at 60-90, and 6.52 / 8.07 / 6.61 / 7.61 at
+   10-40 (f). Off also has the lowest blur. `soften_paints` stays in the code.
+3. **Mean-distance fit.** k-means minimises squared error, but px is a mean distance.
+   `quantize_paints` now takes 10 Weiszfeld steps after k-means (`_refine_paints`: each entry moves,
+   paint by paint, towards the weighted geometric median of what it serves). Texels then go to the
+   entry nearest by summed per-paint distance (`_paint_dist`).
+4. **Salience.** `pc_colour.salience` weights each joint colour by 1 + 4 * ramp(chroma 10..30) + 2 *
+   ramp(lightness 70..90), using the most of any paint (`pc_bank.CIV_SALIENCE`). This is per texel:
+   nothing in tools/car labels rects as lamp, glass or sign. The LEV's texture names do on Miami
+   (TAXION, FWINDOW, BACK), but Newcastle's are numbered (0CAR3, 1BOX5), so the names are not used.
+   A 2/1 weighting was too weak to bring back the orange lamp-box trim in the green paint. 8/2 cost
+   more px for no visible gain.
+
+Civ pages, px / blur (sigma 1) / view:
+
+| page | 92afd47 (f) | 1+2 denoise off | 3 mean-distance | 4 salience (HEAD) |
+|---|---|---|---|---|
+| Miami 64 | 6.52 / 2.47 / 3.60 | 3.73 / 1.90 / 6.11 | 3.48 / 1.88 / 6.21 | **3.61 / 1.94 / 6.34** |
+| Miami 65 | 8.07 / 2.56 / 3.83 | 4.43 / 1.93 / 7.38 | 4.04 / 1.90 / 7.57 | **4.18 / 2.02 / 7.74** |
+| NC 9 | 6.61 / 2.36 / 3.52 | 3.64 / 1.86 / 6.38 | 3.37 / 1.87 / 6.46 | **3.66 / 2.06 / 6.70** |
+| NC 10 | 7.61 / 2.51 / 3.81 | 3.85 / 1.90 / 7.39 | 3.52 / 1.89 / 7.48 | **3.79 / 2.01 / 7.58** |
+
+Every page keeps rows <= 16 and 1:1 paints, and `evalciv --gate` against 92afd47 passes. view gets
+worse, as expected: the output now keeps the source's dither instead of smoothing it. Cop pages
+29/64/65 and player pages 66/134/8/27 are byte-identical to 92afd47 (evalciv PNGs hashed).
+
+The target was px <= ~3.8. Miami 64, NC 9 and NC 10 make it. Miami 65 does not (4.18; 4.04
+without salience). Each of its 24 rects already has a row of its own, and the best variant tried
+(Weiszfeld plus a 5-bit neighbour search after snapping) only reached 4.01. Getting
+under 3.8 there needs more than 16 entries for the busiest rects, and a face takes one CLUT row,
+so that is not a palette change.
+
+Screenshots (paints 0 and 2):
+
+- `tmp\colorcomp\out\steps\step_g_miami_civ_p64_orig_head_new.png`: original | 92afd47 | g.
+- `tmp\colorcomp\out\steps\step_g_nc_civ_p9_orig_head_new.png`: the same for Newcastle 9.
+- `tmp\colorcomp\out\steps\step_g_miami_p64_lamp_strip.png`: the Miami 64 tail-lamp strip,
+  original | 92afd47 | mean-distance only | g. In 92afd47 the lamps are brown and smeared. Steps
+  3 and 4 both give red lamps with their black centres. Salience also brings back the orange
+  trim round the lamp boxes in the green paint.
+
+The pages are crisp again, and the TAXI sign, plates and glass match the original. There is no
+black crush.
+
+Real bake (Miami PC TRAFFIC, into `bakeout/px/banks`, nothing installed): `bank ok: PC
+TRAFFIC.LEV (860160 bytes, 10 cars, 6 sets)`, `checks` ok with no problems. The `warnings` list
+(47) is identical to step f's bake and to the installed report. There are 177 palette records,
+the same as f (the installed bank has 167). Of the 1732 bake warnings, 3 differ from f, all
+informational "new leftover island" texture moves with different rect extents. The cop pages
+(sets 3-6) and the `cop_page*.png` textures are byte-identical to f's bake. Only the civ sets 1/2
+change. The Newcastle bake was not run; it needs the page shift in `pc_export_all`.
