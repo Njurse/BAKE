@@ -58,8 +58,8 @@ BONUS_POWER = {"PLAYERCAR17CLEAN": 1.45, "PLAYERCAR18CLEAN": 1.3}
 
 PLAYER_ORDER = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18]
 GROUPS = [
-    ("PC CARS 1", ["PLAYERCAR%dCLEAN" % n for n in PLAYER_ORDER[:12]]),
-    ("PC CARS 2", ["PLAYERCAR%dCLEAN" % n for n in PLAYER_ORDER[12:]]),
+    ("PC CARS 1", ["PLAYERCAR%dCLEAN" % n for n in PLAYER_ORDER[:10]]),
+    ("PC CARS 2", ["PLAYERCAR%dCLEAN" % n for n in PLAYER_ORDER[10:]]),
     ("PC TRAFFIC", ["CIVCAR%dCLEAN" % n for n in range(1, 10)] + ["COPCARCLEAN"]),
 ]
 
@@ -75,6 +75,90 @@ NC_ALIAS = {"CIVCAR1": "-", "CIVCAR2": "CIVCAR1", "CIVCAR4": "CIVCAR9",
 NC_GROUPS = [
     ("PC NEWCASTLE", ["PLAYERCAR16CLEAN", "PLAYERCAR1CLEAN", "CIVCAR1CLEAN", "CIVCAR2CLEAN"]),
 ]
+
+
+# The red Buick: Newcastle's PLAYERCAR1 (127 vertices, the early Skylark that is the
+# retail "redbuick" OBJ's mesh) is carried into PC CARS 2 as model 8, the first free
+# slot (the bank has 7 of the 10 the car list shows). Its page is Newcastle's own
+# (the red texture's layout is Miami's merged page, not this mesh's UVs) with the
+# body-paint texels re-painted from the red measured off the PC red Buick texture.
+RED_BUICK = {"bank": "PC CARS 2", "model": 8, "mesh": "PLAYERCAR1", "page": "page27.png"}
+INCLUDE_RED_BUICK = False  # assets stay under cars/PC CARS 2_model8; set True to put it back on the list
+RED_TEXTURE = os.path.join("..", "..", "..", "carhacks", "assets", "cars", "REDBUICK", "redcar.bmp")
+
+
+def export_red_buick(nc_bank_dir, assets_dir):
+    """Newcastle's PLAYERCAR1 car folder, its page re-painted red, into
+    <assets>/_redbuick. Run with the PC NEWCASTLE bank."""
+    import bonus_car
+    import numpy as np
+    from PIL import Image
+    src = None
+    for d in sorted(os.listdir(os.path.join(nc_bank_dir, "cars"))):
+        if os.path.isfile(os.path.join(nc_bank_dir, "cars", d, RED_BUICK["mesh"] + ".obj")):
+            src = os.path.join(nc_bank_dir, "cars", d)
+    if not src:
+        print("red Buick: no %s in %s" % (RED_BUICK["mesh"], nc_bank_dir))
+        return False
+    out = os.path.join(assets_dir, "_redbuick")
+    os.makedirs(out, exist_ok=True)
+    for fn in (RED_BUICK["mesh"] + ".obj", "handling.json"):
+        shutil.copy(os.path.join(src, fn), os.path.join(out, fn))
+    ramp = bonus_car.red_ramp(os.path.join(HERE, RED_TEXTURE))
+    a = np.array(Image.open(os.path.join(src, RED_BUICK["page"])).convert("RGB"))
+    cache = {}
+    for y in range(a.shape[0]):
+        for x in range(a.shape[1]):
+            c = tuple(int(v) for v in a[y, x])
+            if c == (0, 0, 0):
+                continue                      # the page's colour key
+            if c not in cache:
+                cache[c] = (bonus_car.ramp_colour(ramp, bonus_car._lum(c))
+                            if bonus_car.is_body_paint(c) else None)
+            if cache[c]:
+                a[y, x] = cache[c]
+    Image.fromarray(a).save(os.path.join(out, RED_BUICK["page"]))
+    return True
+
+
+def add_red_buick(bank_dir, assets_dir):
+    """Add the red Buick to a written PC CARS 2 bank as RED_BUICK["model"]: Newcastle's
+    mesh and handling, the bank's own (Miami) wheels and sounds, no portrait yet."""
+    src = os.path.join(assets_dir, "_redbuick")
+    if not os.path.isdir(src):
+        print("red Buick: run the --newcastle bank first (no %s)" % src)
+        return False
+    m = RED_BUICK["model"]
+    cid = "%s_model%d" % (RED_BUICK["bank"], m)
+    cdir = os.path.join(bank_dir, "cars", cid)
+    os.makedirs(cdir, exist_ok=True)
+    for fn in (RED_BUICK["mesh"] + ".obj", RED_BUICK["page"]):
+        shutil.copy(os.path.join(src, fn), os.path.join(cdir, fn))
+    h = json.load(open(os.path.join(src, "handling.json"), encoding="utf-8"))
+    # a body page of its own set number (NC's "3" would collide with another car's set); the bank's
+    # shared Miami wheel set (declared by model 3) and sounds serve it like models 4-7.
+    used = [int(k) for c in os.listdir(os.path.join(bank_dir, "cars")) if c != cid
+            for k in json.load(open(os.path.join(bank_dir, "cars", c, "handling.json"), encoding="utf-8"))["textures"] if k.isdigit()]
+    body = [k for k in h["textures"] if k.isdigit()][0]
+    newset = min(k for k in range(7, 12) if k not in used)       # a free set below the 12/13 the Miami pages take
+    h["textures"][str(newset)] = h["textures"].pop(body)
+    objp = os.path.join(cdir, RED_BUICK["mesh"] + ".obj")     # the OBJ names its page set in every usemtl
+    txt = open(objp, encoding="utf-8").read()
+    with open(objp, "w", encoding="utf-8", newline="") as f:
+        f.write(txt.replace("usemtl set%s_" % body, "usemtl set%d_" % newset))
+    h["model"] = m
+    h["textures"].pop("portrait", None)
+    h["textures"].pop("wheels", None)
+    h["sounds"]["horn"]["wav"] = "../../shared/sounds/horn%d.wav" % (1 + (m - 1) % 3)
+    json.dump(h, open(os.path.join(cdir, "handling.json"), "w", encoding="utf-8"), indent=1)
+    bj = os.path.join(bank_dir, "bank.json")
+    b = json.load(open(bj, encoding="utf-8"))
+    d = b["declare"]
+    d["order"] = [e for e in d["order"] if e["slot"] != m] + [{"slot": m, "car": cid}]
+    d["order"].sort(key=lambda e: e["slot"])
+    d["cars"][cid] = "cars/%s/handling.json" % cid
+    json.dump(b, open(bj, "w", encoding="utf-8"), indent=2)
+    return True
 
 
 def nice(name):
@@ -289,11 +373,14 @@ def _kmeans_palette(px, k=16, iters=14):
     5-bit-snapped colour occurs. kmeans++ start, Lloyd steps, perceptual
     channel weights."""
     import numpy as np
-    snap = (px.astype(int) >> 3)
+    # nearest 5-bit step, as snap555 rounds. Binning by `>> 3` and adding half a
+    # step, then rounding half-to-even, pushed every shade in 8..15 up to 16 and
+    # all of 0..7 to 8: the darkest tones of the PC art came out a step too light.
+    snap = np.minimum((px.astype(int) + 4) >> 3, 31)
     keys = snap[:, 0] * 1024 + snap[:, 1] * 32 + snap[:, 2]
     uniq, cnt = np.unique(keys, return_counts=True)
     cnt = cnt.astype(float) ** 0.6        # keep glass tints / lights / trim
-    col = np.stack([uniq // 1024, (uniq // 32) % 32, uniq % 32], 1) * 8.0 + 4
+    col = np.stack([uniq // 1024, (uniq // 32) % 32, uniq % 32], 1) * 8.0
     if len(col) <= k:
         pal = col
     else:
@@ -466,6 +553,10 @@ def _civ_variant_images_indexed(blob, off, pals, variants, rects, rid):
             for k in range(len(variants))]
 
 
+# The PC art's exact-black texels are NOT clean cut-outs: they are ragged specks
+# through the dark wheel-arch / underside art. Kept as 0x0000 (transparent) they
+# show the road through the car ("swiss cheese"), so by default they bake opaque.
+KEEP_PC_CUTOUTS = False
 OPAQUE_FLOOR = 48                 # darkest opaque channel value on a page with cut-outs
 
 
@@ -480,6 +571,8 @@ def _keep_clear(raw, full, rects, rid):
     declares no key bakes (0,0,0) to CLUT 0x0000, the engine's transparent
     texel, and nothing else lands there. The black takes one entry of a CLUT
     row, so a page that has cut-outs is reduced to 15 colours a row, not 16."""
+    if not KEEP_PC_CUTOUTS:
+        return prequantize(full, rects, rid)
     import dataclasses
     import numpy as np
     from PIL import Image
@@ -800,7 +893,20 @@ def main(argv=None):
     models = [m for m in lev.models if m.name in want]
     print("decoding %d cars" % len(models))
     palettes = list(CIV_PALETTES)
-    export_wheels(lev, d3d, args.assets)
+    # Newcastle page 1 does not put the wheel sprites at Miami's measured
+    # bottom-row offsets, so PC NEWCASTLE reuses Miami's wheel pictures.
+    if args.newcastle:
+        miami_lev = os.path.join(args.levels, "miami_01.lev")
+        miami_d3d = os.path.join(args.levels, "Miami.d3d")
+        if not (os.path.isfile(miami_lev) and os.path.isfile(miami_d3d)):
+            print("PC NEWCASTLE wheels come from Miami; missing %s or %s"
+                  % (miami_lev, miami_d3d))
+            return 1
+        export_wheels(pclev.Level(miami_lev), pcx.parse_d3d(miami_d3d),
+                      args.assets)
+        print("wheels: Miami (miami_01.lev page 1), not NC_01.lev")
+    else:
+        export_wheels(lev, d3d, args.assets)
     export_sounds(args.audio or os.path.join(os.path.dirname(args.levels.rstrip("/\\")), "Audio", "sounds"), args.assets)
     info = build_assets(lev, d3d, models, args.assets, palettes)
     by_name = {m.name: m for m in models}
@@ -811,6 +917,11 @@ def main(argv=None):
         print(gname)
         write_bank(os.path.join(args.out, gname.lower().replace(" ", "")), gname,
                    [n for n in ms if n in info], info, ctx, args.assets)
+        bdir = os.path.join(args.out, gname.lower().replace(" ", ""))
+        if args.newcastle and gname == "PC NEWCASTLE":
+            export_red_buick(bdir, args.assets)
+        elif gname == RED_BUICK["bank"]:
+            add_red_buick(bdir, args.assets) if INCLUDE_RED_BUICK else False
         if args.bake:
             bake_and_install(os.path.join(args.out, gname.lower().replace(" ", "")), gname)
     return 0
