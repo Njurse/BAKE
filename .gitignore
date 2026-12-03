@@ -21,6 +21,7 @@ tools/out/
 # Pipeline output directories (tools/car and tools/ped write previews, rebuilt
 # pages and per-character scratch here).
 tools/car/out/
+tools/sdk/logs/
 tools/ped/out/
 tools/ped/characters/
 tools/ped/project.json
