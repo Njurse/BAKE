@@ -86,6 +86,9 @@ COP_DEST_MODELS = {
 # cars sit on exactly these numbers (5, 6 and 7 carry 17 of the pool's 43 shapes),
 # which is the whole reason the bake remaps instead of writing at D1's numbers.
 D2_GAP_MODELS = (5, 6, 7)
+# D1 source model numbers left out of the baked roster. Pool files stay on disk;
+# a rebake will not put them back on the list.
+SHELVED_SOURCES = {"IVIEW": (6, 7, 8)}  # incomplete; the roster is police (0), two traffic (1, 2), player Buick (5)
 # The first set number a bake may hand out. texture_set 0 is the engine's "no
 # page" sentinel (the pin walk skips it and CarSetRemap sends it to a host slot),
 # so a car page must never be numbered 0 - see build_page_plan.
@@ -100,7 +103,7 @@ FLAT_COLOR = (0x7F, 0x7F, 0x7F)
 # plan / palette builder read them from there instead of from a level file.
 # BONUS_CITIES is the default per city; --bonus overrides it, --no-bonus clears it.
 EXTRA_PAGES = {}
-BONUS_CITIES = {"BETAMIAMI": {"REDBUICK": None}}   # city -> {car: model; None = first free compliant slot}
+BONUS_CITIES = {}   # city -> {car: model; None = first free compliant slot}. The red Buick moved to PC CARS 2 (pc_bank.RED_BUICK)
 
 # Beta Miami's early name table names 33 car paint schemes. The bake groups
 # the level's named models into the 8 BODIES those schemes paint; this list is
@@ -1860,7 +1863,7 @@ def bake_one_city(args, levels_dir):
     # nothing, the import silently falls back, and the player keeps their own car.
     # So take the city's cars in their own ascending order and lay them on D2's
     # compliant models - the four its frontend offers first, then the extras.
-    src_slots = sorted(by_slot)
+    src_slots = [s for s in sorted(by_slot) if s not in SHELVED_SOURCES.get(args.city, ())]
     if len(src_slots) > len(D2_COMPLIANT_MODELS):
         raise SystemExit("%s ships %d cars but only %d D2-compliant models exist"
                          % (args.city, len(src_slots), len(D2_COMPLIANT_MODELS)))

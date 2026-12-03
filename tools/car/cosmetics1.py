@@ -379,6 +379,7 @@ def records_for_city(levels_dir, city, donor_recs, donor_bb, wheel_model,
         track = (max(c[0] for c in centres) - min(c[0] for c in centres)) / 2.0
         cars.append((m, model, di, drec, centres, zs[-1] - zs[0], track))
 
+    cars = [c for c in cars if c[0] not in bake.SHELVED_SOURCES.get(city, ())]
     if len(cars) > len(bake.D2_COMPLIANT_MODELS):
         raise SystemExit("%s ships %d cars but only %d D2-compliant models exist"
                          % (city, len(cars), len(bake.D2_COMPLIANT_MODELS)))

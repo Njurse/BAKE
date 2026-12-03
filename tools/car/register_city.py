@@ -3,6 +3,10 @@
 Adds `city_N = NAME, <LEV>, <LCF>` to <exe dir>\\JERICHO\\CONFIG\\cities.ini
 (paths relative to the game's DRIVER2 folder), unless NAME already has a row -
 then only its paths are refreshed, so the city index (11 + N) never moves.
+The stock and import families own the first keys, in this order, so another
+bank can never sit on their rows (FAMILY): BETAMIAMI city_0, PC NEWCASTLE
+city_1, PC CARS 1 city_2, PC CARS 2 city_3, PC TRAFFIC city_4. Any other bank
+takes a free key from city_5 up; a row already on a family key moves there.
 --use MODEL also points carhacks.ini's "import = 5:<city>:<MODEL>" at it.
 --force-slot MODEL writes "force_slot = 3:<city>:<MODEL>", the police-slot test
 lever (slot 3 = the cop), and leaves the normal import alone.
@@ -10,6 +14,37 @@ lever (slot 3 = the cop), and leaves the normal import alone.
 import os
 import re
 import sys
+
+
+FAMILY = ("BETAMIAMI", "PC NEWCASTLE", "PC CARS 1", "PC CARS 2", "PC TRAFFIC")
+
+
+def order_rows(lines):
+    """Put every FAMILY row on its own key and push any other row off the family
+    keys (to the first free key from city_5). Only city_N lines are rewritten."""
+    rows = []
+    for i, ln in enumerate(lines):
+        m = re.match(r"(\s*)city_(\d+)(\s*=\s*)([^,]+)(.*)$", ln)
+        if m:
+            rows.append([i, int(m.group(2)), m])
+    want = {}
+    for i, key, m in rows:
+        name = m.group(4).strip().upper()
+        want[i] = FAMILY.index(name) if name in FAMILY else key
+    taken = {want[i] for i, key, m in rows if m.group(4).strip().upper() in FAMILY}
+    used = set(taken)
+    for i, key, m in rows:
+        if m.group(4).strip().upper() in FAMILY:
+            continue
+        k = want[i]
+        if k in used or k < len(FAMILY):
+            k = next(n for n in range(len(FAMILY), 16) if n not in used)
+        want[i] = k
+        used.add(k)
+    for i, key, m in rows:
+        if want[i] != key:
+            lines[i] = "%scity_%d%s%s%s" % (m.group(1), want[i], m.group(3), m.group(4), m.group(5))
+    return lines
 
 
 def use_car(exedir, city, model):
@@ -78,6 +113,7 @@ def main(argv):
     rel = os.path.relpath(lev, data)
     row = "%s, %s, %s" % (name, rel, os.path.splitext(rel)[0] + ".LCF")
     lines = open(ini, encoding="utf-8", errors="replace").read().splitlines()
+    order_rows(lines)
     used = set()
     for i, ln in enumerate(lines):
         m = re.match(r"\s*city_(\d+)\s*=\s*([^,]+)", ln)
@@ -86,9 +122,8 @@ def main(argv):
         used.add(int(m.group(1)))
         if m.group(2).strip().upper() == name:
             new = "city_%s = %s" % (m.group(1), row)
-            if ln.strip() != new:
-                lines[i] = new
-                open(ini, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+            lines[i] = new
+            open(ini, "w", encoding="utf-8").write("\n".join(lines) + "\n")
             city = 11 + int(m.group(1))
             print("  cities.ini: city_%s = %s (city %d)"
                   % (m.group(1), name, city))
@@ -97,7 +132,8 @@ def main(argv):
             if force is not None:
                 force_slot(exedir, city, force)
             return 0
-    free = next(n for n in range(16) if n not in used)
+    free = (FAMILY.index(name) if name in FAMILY else
+            next(n for n in range(len(FAMILY), 16) if n not in used))
     lines.append("city_%d = %s" % (free, row))
     open(ini, "w", encoding="utf-8").write("\n".join(lines) + "\n")
     city = 11 + free
